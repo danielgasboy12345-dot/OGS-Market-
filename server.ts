@@ -497,7 +497,16 @@ async function requireAdminIdentityOnly(
 ) {
   const authHeader = req.headers.authorization || "";
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  const serviceAccountLoaded = Boolean(getConfiguredServiceAccountProjectId());
+  const bearerTokenAttached = Boolean(match);
   if (!match) {
+    console.log("[admin-debug] backend auth check", {
+      path: req.path,
+      status: 401,
+      bearerTokenAttached,
+      serviceAccountLoaded,
+      reason: "missing_bearer_token",
+    });
     res.status(401).json({
       code: "AUTH_REQUIRED",
       error: "Authentication required. Missing Bearer ID token.",
@@ -507,6 +516,13 @@ async function requireAdminIdentityOnly(
 
   const adminAuth = getAdminAuth();
   if (!adminAuth) {
+    console.log("[admin-debug] backend auth check", {
+      path: req.path,
+      status: 503,
+      bearerTokenAttached,
+      serviceAccountLoaded,
+      reason: "admin_auth_unconfigured",
+    });
     res.status(503).json({
       error: "Firebase project verification is not configured on the server.",
     });
@@ -516,6 +532,16 @@ async function requireAdminIdentityOnly(
   try {
     const decoded = await adminAuth.verifyIdToken(match[1]);
     const idCheck = evaluateSuperAdminIdentity(decoded, SUPER_ADMIN_EMAIL);
+    console.log("[admin-debug] backend auth check", {
+      path: req.path,
+      status: idCheck.authorized ? 200 : 403,
+      bearerTokenAttached,
+      serviceAccountLoaded,
+      emailVerified: Boolean(decoded.email_verified),
+      authorized: idCheck.authorized,
+      authSource: idCheck.source,
+      claimsPresent: idCheck.claimsPresent,
+    });
     if (!idCheck.authorized) {
       recordSecurityAudit({
         eventType: "google_identity_denied",
@@ -534,6 +560,13 @@ async function requireAdminIdentityOnly(
     next();
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : "unknown verification error";
+    console.log("[admin-debug] backend auth check", {
+      path: req.path,
+      status: 401,
+      bearerTokenAttached,
+      serviceAccountLoaded,
+      reason: "verify_id_token_failed",
+    });
     console.error(`[admin-auth] verifyIdToken failed on ${req.path}: ${errMsg}`);
     res.status(401).json({
       code: "INVALID_TOKEN",

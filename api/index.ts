@@ -9,7 +9,9 @@ import {
 let durableInitPromise: Promise<void> | null = null;
 
 async function ensureDurableHydrated(): Promise<void> {
-  if (!isDurableFirestoreReady()) return;
+  const serviceAccountLoaded = isDurableFirestoreReady();
+  console.log("[admin-debug] vercel api handler", { serviceAccountLoaded });
+  if (!serviceAccountLoaded) return;
   if (!durableInitPromise) {
     durableInitPromise = (async () => {
       const ping = await verifyDurableDatabaseAvailable();

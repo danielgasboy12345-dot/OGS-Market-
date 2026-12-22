@@ -1014,8 +1014,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       } catch {
         idTokenForSession = null;
       }
+      if (!nextUser.emailVerified) {
+        console.log('[admin-debug] Frontend admin check skipped: emailVerified=false', {
+          idTokenAttached: Boolean(idTokenForSession),
+        });
+      }
       if (nextUser.emailVerified && idTokenForSession) {
         try {
+          console.log('[admin-debug] Calling GET /api/admin/verify-session', {
+            emailVerified: Boolean(nextUser.emailVerified),
+            idTokenAttached: true,
+          });
           const verifyRes = await fetch('/api/admin/verify-session', {
             credentials: 'include',
             headers: {
@@ -1034,21 +1043,36 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             adminFlag = Boolean(payload.verified && payload.role === 'super_admin');
             sessionVerifiedFlag = Boolean(adminFlag && payload.sessionVerified);
             csrfTok = sessionVerifiedFlag ? (payload.csrfToken ?? null) : null;
+            console.log('[admin-debug] /api/admin/verify-session succeeded', {
+              status: verifyRes.status,
+              contentType,
+              verified: Boolean(payload.verified),
+              role: payload.role || null,
+              isAdmin: adminFlag,
+              sessionVerified: sessionVerifiedFlag,
+            });
           } else {
-            console.warn(
-              `[admin-auth] /api/admin/verify-session returned HTTP ${verifyRes.status} (${contentType || 'unknown content-type'}).`,
-            );
+            console.log('[admin-debug] /api/admin/verify-session non-OK or non-JSON response', {
+              status: verifyRes.status,
+              contentType: contentType || 'unknown',
+              idTokenAttached: true,
+            });
           }
         } catch (err: unknown) {
-          console.warn(
-            '[admin-auth] Failed contacting /api/admin/verify-session:',
-            err instanceof Error ? err.message : 'network error',
-          );
+          console.log('[admin-debug] /api/admin/verify-session request failed', {
+            idTokenAttached: true,
+            error: err instanceof Error ? err.message : 'network error',
+          });
           adminFlag = false;
           sessionVerifiedFlag = false;
           csrfTok = null;
         }
       }
+      console.log('[admin-debug] Final frontend admin state', {
+        isAdmin: adminFlag,
+        adminSessionVerified: sessionVerifiedFlag,
+        idTokenAttached: Boolean(idTokenForSession),
+      });
       setIsAdmin(adminFlag);
       setAdminSessionVerified(sessionVerifiedFlag);
       setAdminCsrfToken(csrfTok);
