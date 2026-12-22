@@ -1,0 +1,6 @@
+{
+  "name": "OGS Market",
+  "description": "International marketplace for physical goods, instant digital downloads, and authorised digital subscriptions across Nigeria, UK, US, Canada, and Ghana.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

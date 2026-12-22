@@ -1,0 +1,28 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global default-deny: zero public access to paid digital product files
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSuperAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && (
+          request.auth.token.superAdmin == true ||
+          request.auth.token.role == 'super_admin' ||
+          request.auth.token.email == 'danielgasboy12345@gmail.com'
+        );
+    }
+
+    // Private Digital Product Vault uploaded & managed exclusively by verified Super Administrator
+    match /digital-products/{productId}/{versionId}/{fileName} {
+      allow read, delete: if isSuperAdmin();
+      allow create, update: if isSuperAdmin()
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 52428800;
+    }
+  }
+}

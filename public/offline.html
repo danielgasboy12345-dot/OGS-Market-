@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0035C5" />
+    <title>Offline — OGS Market</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #ffffff;
+        color: #111827;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        padding: 24px;
+      }
+      .card {
+        max-width: 440px;
+        width: 100%;
+        border: 1px solid #e5e7eb;
+        border-radius: 16px;
+        padding: 28px;
+        background: #f6f8ff;
+      }
+      .badge {
+        display: inline-block;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: #0035c5;
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+      h1 {
+        margin: 14px 0 8px;
+        font-size: 22px;
+        line-height: 1.3;
+      }
+      p {
+        margin: 0 0 12px;
+        font-size: 14px;
+        line-height: 1.5;
+        color: #525866;
+      }
+      ul {
+        margin: 0 0 20px;
+        padding-left: 18px;
+        font-size: 13px;
+        color: #374151;
+        line-height: 1.6;
+      }
+      button {
+        width: 100%;
+        padding: 12px 16px;
+        border: 0;
+        border-radius: 10px;
+        background: #0035c5;
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card" role="main">
+      <span class="badge">OGS Market • Offline</span>
+      <h1>You are currently offline</h1>
+      <p>
+        We could not reach OGS Market right now. Previously cached public pages may remain readable, but live transactions require an active internet connection.
+      </p>
+      <ul>
+        <li>Checkout and payments are disabled while offline.</li>
+        <li>Orders cannot be submitted without live server verification.</li>
+        <li>Private account and admin data are never stored in public offline caches.</li>
+      </ul>
+      <button type="button" onclick="window.location.reload()">Try Reconnecting</button>
+    </main>
+  </body>
+</html>

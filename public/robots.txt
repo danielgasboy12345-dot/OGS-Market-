@@ -1,0 +1,15 @@
+User-agent: *
+Allow: /
+Allow: /catalog
+Allow: /markets/
+Allow: /product/
+Allow: /support
+Disallow: /api/
+Disallow: /admin
+Disallow: /account
+Disallow: /checkout
+Disallow: /auth
+Disallow: /reset-password
+Disallow: /unsubscribe
+
+Sitemap: /sitemap.xml

@@ -1,0 +1,386 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OGS Market — Sign in &amp; Sign out</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="fe27c69838bcb43f===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#14532D',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#78350F',
+        'light-primary': '#0035C5',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#0047FF',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#4658AC',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#EFF4FF',
+        'light-on-secondary-container': '#00228A',
+        'light-tertiary': '#8D1C00',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#FFDAD2',
+        'light-on-tertiary-container': '#621100',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FFFFFF',
+        'light-on-background': '#111827',
+        'light-surface': '#FFFFFF',
+        'light-surface-dim': '#F3F4F6',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F6F8FF',
+        'light-surface-container': '#EFF4FF',
+        'light-surface-container-high': '#E6EEFF',
+        'light-surface-container-highest': '#DCE7FF',
+        'light-on-surface': '#111827',
+        'light-surface-variant': '#F3F4F6',
+        'light-on-surface-variant': '#525866',
+        'light-outline': '#6B7280',
+        'light-outline-variant': '#E5E7EB',
+        'light-inverse-surface': '#1F2937',
+        'light-inverse-on-surface': '#F9FAFB',
+        'light-inverse-primary': '#B9C3FF',
+        'light-shadow': '#000000',
+        'light-scrim': '#000000',
+        'dark-primary': '#B9C3FF',
+        'dark-on-primary': '#00228A',
+        'dark-primary-container': '#0047FF',
+        'dark-on-primary-container': '#FFFFFF',
+        'dark-secondary': '#B9C3FF',
+        'dark-on-secondary': '#11277B',
+        'dark-secondary-container': '#2D3F93',
+        'dark-on-secondary-container': '#DDE1FF',
+        'dark-tertiary': '#FFB4A2',
+        'dark-on-tertiary': '#621100',
+        'dark-tertiary-container': '#B82800',
+        'dark-on-tertiary-container': '#FFD1C6',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#11131D',
+        'dark-on-background': '#E2E1F0',
+        'dark-surface': '#11131D',
+        'dark-surface-dim': '#11131D',
+        'dark-surface-bright': '#282934',
+        'dark-surface-container-lowest': '#0C0E17',
+        'dark-surface-container-low': '#191B25',
+        'dark-surface-container': '#1D1F29',
+        'dark-surface-container-high': '#282934',
+        'dark-surface-container-highest': '#33343F',
+        'dark-on-surface': '#E2E1F0',
+        'dark-surface-variant': '#2E303A',
+        'dark-on-surface-variant': '#C4C5DA',
+        'dark-outline': '#8E8FA3',
+        'dark-outline-variant': '#374151',
+        'dark-inverse-surface': '#E2E1F0',
+        'dark-inverse-on-surface': '#1F2937',
+        'dark-inverse-primary': '#0046FA',
+        'dark-shadow': '#000000',
+        'dark-scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '56px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Instrument Sans"', 'sans-serif'],
+        'headline': ['"Instrument Sans"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['48px', { lineHeight: '54px', letterSpacing: '-0.96px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.48px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '40px', letterSpacing: '-0.48px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '32px', letterSpacing: '-0.24px', fontWeight: '600' }],
+        'headline-sm': ['20px', { lineHeight: '28px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '240ms',
+        'surface-exit': '160ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-light-background text-light-on-background font-body antialiased">
+  <div class="min-h-screen flex flex-col justify-between bg-light-surface-container-low">
+
+    <!-- Minimal Auth Header -->
+    <header class="w-full max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl py-gutter-md flex items-center justify-between gap-gutter-md">
+      <a href="../home/OGSMarketHomepage.html" class="flex items-center gap-gutter-sm">
+        <img src="https://lh3.googleusercontent.com/aida/ALJJyrAQszaW_lVUBDXJ1jKvp9fzoX4CRwHULN9mcsceRobguygomUdv0cKao5OrEiiuqZ9NezBBw3XnFkF_yE2It6Qe11lYXk6gnAn3RXhm62M-qm0zFomKQjJx3wb3TURGGzu04xcuogiGDcv7RgtzoSpjVgTYQScdZPrsX8iasC9BpTJv8bOsyCrrbdntne49zCUdBqFkP5vO2XmU5-SuheQQ-Kc2Rlk_4V96zzMpguY2TNkEtz_S5savQhQ" alt="OGS Market monogram logo" class="w-10 h-10 rounded object-cover border border-light-outline-variant" data-stitch-original-src="76c94f02c257ace9===../../uploads/whatsapp-image-2026-12-15-at-10-50-20-pm-92f72c.jpg">
+        <div class="flex flex-col">
+          <span class="font-headline text-title-lg text-light-on-surface tracking-tight">OGS Market</span>
+          <span class="font-label text-label-sm text-light-on-surface-variant">Account Access</span>
+        </div>
+      </a>
+
+      <div class="flex items-center gap-gutter-sm">
+        <a href="../home/OGSMarketHomepage.html" class="inline-flex items-center gap-gutter-xs px-3 py-2 rounded border border-light-outline-variant bg-light-surface text-light-on-surface hover:border-light-primary font-label text-label-md transition-colors">
+          <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_back</span>
+          <span>Back to Store</span>
+        </a>
+      </div>
+    </header>
+
+    <!-- Centered Auth Card -->
+    <main class="flex-1 flex items-center justify-center px-gutter-md py-gutter-lg">
+      <div class="w-full max-w-md rounded-xl border border-light-outline-variant bg-light-surface shadow-sm p-gutter-lg sm:p-gutter-xl">
+
+        <!-- View Switcher (Prototype State Control: Sign In vs Sign Out) -->
+        <div class="grid grid-cols-2 gap-gutter-xs p-1 rounded bg-light-surface-container-low border border-light-outline-variant mb-gutter-lg">
+          <button id="switch-signin-btn" type="button" aria-pressed="true" class="py-2 px-3 rounded bg-light-surface text-light-primary shadow-sm font-label text-label-md cursor-pointer transition-colors">
+            Sign In
+          </button>
+          <button id="switch-signout-btn" type="button" aria-pressed="false" class="py-2 px-3 rounded text-light-on-surface-variant hover:text-light-on-surface font-label text-label-md cursor-pointer transition-colors">
+            Sign Out View
+          </button>
+        </div>
+
+        <!-- VIEW 1: SIGN IN FORM -->
+        <section id="auth-signin-view" class="space-y-gutter-md">
+          <div class="text-center mb-gutter-md">
+            <h1 class="font-headline text-headline-md text-light-on-surface">Sign in to OGS Market</h1>
+            <p class="font-body text-body-md text-light-on-surface-variant mt-1">
+              Access your orders, digital download library, and active subscriptions.
+            </p>
+          </div>
+
+          <form id="signin-form" class="space-y-gutter-md">
+            <div>
+              <label for="signin-email" class="block font-label text-label-md text-light-on-surface mb-1">Email address</label>
+              <input id="signin-email" type="email" required placeholder="adaeze.okafor@example-mail.com" class="w-full rounded border border-light-outline-variant bg-light-surface px-3 py-2.5 font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-0">
+            </div>
+
+            <div>
+              <div class="flex items-center justify-between mb-1">
+                <label for="signin-password" class="block font-label text-label-md text-light-on-surface">Password</label>
+                <button type="button" id="forgot-password-btn" class="font-label text-label-md text-light-primary hover:underline cursor-pointer">
+                  Forgot password?
+                </button>
+              </div>
+              <div class="relative flex items-center">
+                <input id="signin-password" type="password" required placeholder="Enter your password" class="w-full rounded border border-light-outline-variant bg-light-surface pl-3 pr-10 py-2.5 font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-0">
+                <button type="button" id="toggle-password-btn" aria-label="Show password" class="absolute right-2.5 text-light-on-surface-variant hover:text-light-primary cursor-pointer">
+                  <span id="password-eye-icon" class="material-symbols-outlined text-title-md" aria-hidden="true">visibility</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between">
+              <label class="inline-flex items-center gap-gutter-xs cursor-pointer">
+                <input type="checkbox" checked class="rounded border-light-outline-variant text-light-primary focus:ring-light-primary">
+                <span class="font-body text-body-sm text-light-on-surface-variant">Keep me signed in on this device</span>
+              </label>
+            </div>
+
+            <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="submit" class="w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-2.5 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+              <span data-design-text-token="label-lg" class="font-label text-label-lg">Sign In</span>
+            </button>
+          </form>
+
+          <p id="signin-feedback" hidden class="rounded-md bg-success-container text-on-success-container p-3 font-body text-body-sm text-center">
+            Signed in as Adaeze Okafor. Redirecting to your OGS Market dashboard...
+          </p>
+
+          <div class="relative flex items-center py-2">
+            <div class="flex-grow border-t border-light-outline-variant"></div>
+            <span class="mx-3 font-label text-label-sm text-light-on-surface-variant">OR CONTINUE WITH</span>
+            <div class="flex-grow border-t border-light-outline-variant"></div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-gutter-sm">
+            <button type="button" class="flex items-center justify-center gap-gutter-xs py-2.5 px-3 rounded border border-light-outline-variant bg-light-surface hover:bg-light-surface-container-low font-label text-label-md text-light-on-surface cursor-pointer transition-colors">
+              <span class="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">passkey</span>
+              <span>Passkey</span>
+            </button>
+            <button type="button" class="flex items-center justify-center gap-gutter-xs py-2.5 px-3 rounded border border-light-outline-variant bg-light-surface hover:bg-light-surface-container-low font-label text-label-md text-light-on-surface cursor-pointer transition-colors">
+              <span class="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">mail</span>
+              <span>Email Link</span>
+            </button>
+          </div>
+
+          <div class="pt-gutter-sm border-t border-light-outline-variant text-center space-y-2">
+            <p class="font-body text-body-sm text-light-on-surface-variant">
+              New to OGS Market? <a href="../checkout/OGSMarketCartCheckout.html" class="font-label text-label-md text-light-primary hover:underline">Checkout as Guest</a> or <a href="../account/OGSMarketCustomerDashboard.html" class="font-label text-label-md text-light-primary hover:underline">Open Customer Account</a>
+            </p>
+          </div>
+        </section>
+
+        <!-- VIEW 2: SIGN OUT & SESSION ENDED STATE -->
+        <section id="auth-signout-view" hidden class="space-y-gutter-md text-center">
+          <div class="w-14 h-14 mx-auto rounded-full bg-light-surface-container text-light-primary flex items-center justify-center">
+            <span class="material-symbols-outlined text-headline-md" aria-hidden="true">logout</span>
+          </div>
+
+          <div>
+            <h2 class="font-headline text-headline-md text-light-on-surface">You are signed out</h2>
+            <p class="font-body text-body-md text-light-on-surface-variant mt-1 text-balance">
+              Your OGS Market session has ended safely. Saved cart items and digital library access remain protected in your account.
+            </p>
+          </div>
+
+          <div class="rounded-md bg-light-surface-container-low border border-light-outline-variant p-gutter-md text-left space-y-1.5 font-body text-body-sm">
+            <div class="flex justify-between">
+              <span class="text-light-on-surface-variant">Last Account</span>
+              <span class="font-semibold text-light-on-surface">adaeze.okafor@example-mail.com</span>
+            </div>
+            <div class="flex justify-between">
+              <span class="text-light-on-surface-variant">Active Region</span>
+              <span class="font-semibold text-light-on-surface">United States • USD ($)</span>
+            </div>
+            <div class="flex justify-between">
+              <span class="text-light-on-surface-variant">Session Status</span>
+              <span class="font-label text-label-sm text-success">Cleared</span>
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-gutter-sm pt-gutter-xs">
+            <button id="sign-back-in-btn" type="button" class="w-full py-2.5 px-gutter-lg rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors cursor-pointer">
+              Sign Back In
+            </button>
+            <a href="../home/OGSMarketHomepage.html" class="w-full py-2.5 px-gutter-lg rounded border border-light-outline-variant bg-light-surface text-light-on-surface font-label text-label-lg hover:bg-light-surface-container-low transition-colors">
+              Browse OGS Market as Guest
+            </a>
+          </div>
+        </section>
+
+      </div>
+    </main>
+
+    <!-- Minimal Auth Footer -->
+    <footer class="w-full max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl py-gutter-md flex flex-wrap items-center justify-between gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
+      <span>© 2026 OGS Market. Protected by 2FA &amp; encrypted sessions.</span>
+      <div class="flex items-center gap-gutter-md">
+        <a href="#privacy" class="hover:text-light-primary">Privacy Policy</a>
+        <a href="#terms" class="hover:text-light-primary">Terms of Service</a>
+      </div>
+    </footer>
+
+  </div>
+
+  <script>
+    (function () {
+      const signinTab = document.getElementById('switch-signin-btn');
+      const signoutTab = document.getElementById('switch-signout-btn');
+      const signinView = document.getElementById('auth-signin-view');
+      const signoutView = document.getElementById('auth-signout-view');
+      const signBackInBtn = document.getElementById('sign-back-in-btn');
+
+      function showSignIn() {
+        signinView.hidden = false;
+        signoutView.hidden = true;
+        signinTab.setAttribute('aria-pressed', 'true');
+        signoutTab.setAttribute('aria-pressed', 'false');
+        signinTab.className = 'py-2 px-3 rounded bg-light-surface text-light-primary shadow-sm font-label text-label-md cursor-pointer transition-colors';
+        signoutTab.className = 'py-2 px-3 rounded text-light-on-surface-variant hover:text-light-on-surface font-label text-label-md cursor-pointer transition-colors';
+      }
+
+      function showSignOut() {
+        signinView.hidden = true;
+        signoutView.hidden = false;
+        signoutTab.setAttribute('aria-pressed', 'true');
+        signinTab.setAttribute('aria-pressed', 'false');
+        signoutTab.className = 'py-2 px-3 rounded bg-light-surface text-light-primary shadow-sm font-label text-label-md cursor-pointer transition-colors';
+        signinTab.className = 'py-2 px-3 rounded text-light-on-surface-variant hover:text-light-on-surface font-label text-label-md cursor-pointer transition-colors';
+      }
+
+      if (signinTab) signinTab.addEventListener('click', showSignIn);
+      if (signoutTab) signoutTab.addEventListener('click', showSignOut);
+      if (signBackInBtn) signBackInBtn.addEventListener('click', showSignIn);
+
+      // Password reveal toggle
+      const togglePwBtn = document.getElementById('toggle-password-btn');
+      const pwInput = document.getElementById('signin-password');
+      const eyeIcon = document.getElementById('password-eye-icon');
+      if (togglePwBtn && pwInput && eyeIcon) {
+        togglePwBtn.addEventListener('click', function () {
+          const isPw = pwInput.type === 'password';
+          pwInput.type = isPw ? 'text' : 'password';
+          eyeIcon.textContent = isPw ? 'visibility_off' : 'visibility';
+          togglePwBtn.setAttribute('aria-label', isPw ? 'Hide password' : 'Show password');
+        });
+      }
+
+      // Sign in form feedback
+      const signinForm = document.getElementById('signin-form');
+      const signinFeedback = document.getElementById('signin-feedback');
+      if (signinForm && signinFeedback) {
+        signinForm.addEventListener('submit', function (e) {
+          e.preventDefault();
+          signinFeedback.hidden = false;
+        });
+      }
+    })();
+  </script>
+
+
+</body></html>

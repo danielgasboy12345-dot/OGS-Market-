@@ -1,0 +1,11 @@
+# Security Specification & Payload-First TDD — OGS Market
+
+## 1. Data Invariants
+1. **PII Isolation**: Customer profiles (`/users/{userId}`) and saved addresses (`/users/{userId}/addresses/{addressId}`) contain PII (email, phone, street address) and MUST ONLY be readable/writable by the owning `request.auth.uid` or a verified Super Admin (`isAdmin()`).
+2. **Role Integrity**: No client user may grant themselves admin privileges in `/admins/{userId}` or inject `role`/`isAdmin` shadow fields into `/users/{userId}`.
+3. **Server-Side Token Verification**: Protected admin API routes (`/api/ai/admin-insights`, `/api/admin/config-status`) MUST verify a `Bearer` Firebase ID token with `firebase-admin/auth` `verifyIdToken()` and enforce `email_verified === true` and `email === SUPER_ADMIN_EMAIL` server-side.
+4. **Order Ownership & Immutability**: An order in `/orders/{orderId}` MUST have `userId == request.auth.uid` on creation, `createdAt == request.time`, and immutable `userId`, `orderRef`, and `createdAt` on update. Non-admin users cannot alter order totals or set arbitrary shipping statuses after creation.
+5. **Refund Approval Gate**: Customers can create a refund request ONLY with `status == 'pending'` and `userId == request.auth.uid`. Only a Super Admin (`isAdmin()`) may transition a refund request to `'approved'` or `'rejected'`.
+6. **Reviews & Support Conversation Security**: Reviews in `/reviews/{reviewId}` require `userId == request.auth.uid` and verified email on creation, while only `isAdmin()` may moderate `status`. Ticket replies in `/tickets/{ticketId}/messages/{messageId}` validate parent ownership via `get()` on `/tickets/{ticketId}` and prevent role spoofing (`senderRole == 'admin'` requires `isAdmin()`).
+7. **Marketplace Config & Append-Only Audit Logs**: `/marketplaceConfig/{configId}` and `/categories/{categoryId}` are writable exclusively by `isAdmin()`. `/auditLogs/{logId}` is readable/creatable only by `isAdmin()` and strictly immutable (`update, delete: if false`).
+8. **Boundary & Type Safety**: All document IDs match `^[a-zA-Z0-9_\-]+$` (`<= 128` chars), all strings enforce explicit `.size()` bounds, all bounded arrays enforce length limits, and all write operations require `email_verified == true`.

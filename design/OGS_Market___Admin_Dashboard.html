@@ -1,0 +1,862 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OGS Market — Super Administrator Dashboard</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="fe27c69838bcb43f===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#14532D',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#78350F',
+        'light-primary': '#0035C5',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#0047FF',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#4658AC',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#EFF4FF',
+        'light-on-secondary-container': '#00228A',
+        'light-tertiary': '#8D1C00',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#FFDAD2',
+        'light-on-tertiary-container': '#621100',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FFFFFF',
+        'light-on-background': '#111827',
+        'light-surface': '#FFFFFF',
+        'light-surface-dim': '#F3F4F6',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F6F8FF',
+        'light-surface-container': '#EFF4FF',
+        'light-surface-container-high': '#E6EEFF',
+        'light-surface-container-highest': '#DCE7FF',
+        'light-on-surface': '#111827',
+        'light-surface-variant': '#F3F4F6',
+        'light-on-surface-variant': '#525866',
+        'light-outline': '#6B7280',
+        'light-outline-variant': '#E5E7EB',
+        'light-inverse-surface': '#1F2937',
+        'light-inverse-on-surface': '#F9FAFB',
+        'light-inverse-primary': '#B9C3FF',
+        'light-shadow': '#000000',
+        'light-scrim': '#000000',
+        'dark-primary': '#B9C3FF',
+        'dark-on-primary': '#00228A',
+        'dark-primary-container': '#0047FF',
+        'dark-on-primary-container': '#FFFFFF',
+        'dark-secondary': '#B9C3FF',
+        'dark-on-secondary': '#11277B',
+        'dark-secondary-container': '#2D3F93',
+        'dark-on-secondary-container': '#DDE1FF',
+        'dark-tertiary': '#FFB4A2',
+        'dark-on-tertiary': '#621100',
+        'dark-tertiary-container': '#B82800',
+        'dark-on-tertiary-container': '#FFD1C6',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#11131D',
+        'dark-on-background': '#E2E1F0',
+        'dark-surface': '#11131D',
+        'dark-surface-dim': '#11131D',
+        'dark-surface-bright': '#282934',
+        'dark-surface-container-lowest': '#0C0E17',
+        'dark-surface-container-low': '#191B25',
+        'dark-surface-container': '#1D1F29',
+        'dark-surface-container-high': '#282934',
+        'dark-surface-container-highest': '#33343F',
+        'dark-on-surface': '#E2E1F0',
+        'dark-surface-variant': '#2E303A',
+        'dark-on-surface-variant': '#C4C5DA',
+        'dark-outline': '#8E8FA3',
+        'dark-outline-variant': '#374151',
+        'dark-inverse-surface': '#E2E1F0',
+        'dark-inverse-on-surface': '#1F2937',
+        'dark-inverse-primary': '#0046FA',
+        'dark-shadow': '#000000',
+        'dark-scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '56px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Instrument Sans"', 'sans-serif'],
+        'headline': ['"Instrument Sans"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['48px', { lineHeight: '54px', letterSpacing: '-0.96px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.48px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '40px', letterSpacing: '-0.48px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '32px', letterSpacing: '-0.24px', fontWeight: '600' }],
+        'headline-sm': ['20px', { lineHeight: '28px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '240ms',
+        'surface-exit': '160ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-light-background text-light-on-background font-body antialiased">
+  <div class="min-h-screen flex bg-light-surface-container-low">
+
+    <!-- Collapsible Super Admin Sidebar -->
+    <aside id="admin-sidebar" class="min-h-screen w-64 shrink-0 bg-light-surface border-r border-light-outline-variant flex flex-col transition-all duration-surface-enter">
+      <div class="h-16 px-gutter-md border-b border-light-outline-variant flex items-center justify-between gap-gutter-sm">
+        <a href="../home/OGSMarketHomepage.html" class="flex items-center gap-gutter-sm min-w-0">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrAQszaW_lVUBDXJ1jKvp9fzoX4CRwHULN9mcsceRobguygomUdv0cKao5OrEiiuqZ9NezBBw3XnFkF_yE2It6Qe11lYXk6gnAn3RXhm62M-qm0zFomKQjJx3wb3TURGGzu04xcuogiGDcv7RgtzoSpjVgTYQScdZPrsX8iasC9BpTJv8bOsyCrrbdntne49zCUdBqFkP5vO2XmU5-SuheQQ-Kc2Rlk_4V96zzMpguY2TNkEtz_S5savQhQ" alt="OGS Market monogram logo" class="w-9 h-9 rounded object-cover border border-light-outline-variant shrink-0" data-stitch-original-src="76c94f02c257ace9===../../uploads/whatsapp-image-2026-12-15-at-10-50-20-pm-92f72c.jpg">
+          <div class="sidebar-label flex flex-col min-w-0">
+            <span class="font-headline text-title-md text-light-on-surface truncate">OGS Market</span>
+            <span class="font-label text-label-sm text-light-primary truncate">Super Admin</span>
+          </div>
+        </a>
+        <button id="toggle-sidebar-btn" type="button" aria-label="Collapse sidebar" class="p-1.5 rounded hover:bg-light-surface-container-low text-light-on-surface-variant cursor-pointer">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">menu_open</span>
+        </button>
+      </div>
+
+      <nav aria-label="Administrator sections" class="flex-1 p-gutter-sm space-y-1 overflow-y-auto">
+        <button type="button" data-admin-tab="overview" aria-selected="true" class="admin-nav-btn w-full flex items-center gap-gutter-sm px-3 py-2 rounded bg-light-surface-container text-light-primary font-label text-label-md cursor-pointer">
+          <span class="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">dashboard</span>
+          <span class="sidebar-label truncate">Overview</span>
+        </button>
+        <button type="button" data-admin-tab="products" aria-selected="false" class="admin-nav-btn w-full flex items-center gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer">
+          <span class="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">inventory_2</span>
+          <span class="sidebar-label truncate">Product Management</span>
+        </button>
+        <button type="button" data-admin-tab="inventory" aria-selected="false" class="admin-nav-btn w-full flex items-center gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer">
+          <span class="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">warehouse</span>
+          <span class="sidebar-label truncate">Inventory &amp; Sync</span>
+        </button>
+        <button type="button" data-admin-tab="orders" aria-selected="false" class="admin-nav-btn w-full flex items-center gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer">
+          <span class="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">local_shipping</span>
+          <span class="sidebar-label truncate">Orders &amp; Fulfilment</span>
+        </button>
+        <button type="button" data-admin-tab="digital" aria-selected="false" class="admin-nav-btn w-full flex items-center gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer">
+          <span class="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">folder_zip</span>
+          <span class="sidebar-label truncate">Digital Products</span>
+        </button>
+        <button type="button" data-admin-tab="subscriptions" aria-selected="false" class="admin-nav-btn w-full flex items-center gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer">
+          <span class="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">subscriptions</span>
+          <span class="sidebar-label truncate">Subscriptions</span>
+        </button>
+        <button type="button" data-admin-tab="payments" aria-selected="false" class="admin-nav-btn w-full flex items-center gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer">
+          <span class="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">payments</span>
+          <span class="sidebar-label truncate">Payments</span>
+        </button>
+        <button type="button" data-admin-tab="refunds" aria-selected="false" class="admin-nav-btn w-full flex items-center justify-between gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer">
+          <span class="flex items-center gap-gutter-sm min-w-0">
+            <span class="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">assignment_return</span>
+            <span class="sidebar-label truncate">Refund Approvals</span>
+          </span>
+          <span id="sidebar-refund-count" class="sidebar-label px-1.5 py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-sm tabular-nums">2</span>
+        </button>
+        <button type="button" data-admin-tab="suppliers" aria-selected="false" class="admin-nav-btn w-full flex items-center gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer">
+          <span class="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">hub</span>
+          <span class="sidebar-label truncate">Suppliers</span>
+        </button>
+        <button type="button" data-admin-tab="promotions" aria-selected="false" class="admin-nav-btn w-full flex items-center gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer">
+          <span class="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">sell</span>
+          <span class="sidebar-label truncate">Promotions</span>
+        </button>
+        <button type="button" data-admin-tab="customers" aria-selected="false" class="admin-nav-btn w-full flex items-center gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer">
+          <span class="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">group</span>
+          <span class="sidebar-label truncate">Customers</span>
+        </button>
+        <button type="button" data-admin-tab="reviews" aria-selected="false" class="admin-nav-btn w-full flex items-center gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer">
+          <span class="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">reviews</span>
+          <span class="sidebar-label truncate">Reviews &amp; Ratings</span>
+        </button>
+        <button type="button" data-admin-tab="bi" aria-selected="false" class="admin-nav-btn w-full flex items-center gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer">
+          <span class="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">analytics</span>
+          <span class="sidebar-label truncate">Business Intelligence</span>
+        </button>
+        <button type="button" data-admin-tab="ai-assistant" aria-selected="false" class="admin-nav-btn w-full flex items-center gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer">
+          <span class="material-symbols-outlined text-title-md text-light-primary shrink-0" aria-hidden="true">auto_awesome</span>
+          <span class="sidebar-label truncate">AI Management</span>
+        </button>
+        <button type="button" data-admin-tab="security" aria-selected="false" class="admin-nav-btn w-full flex items-center gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer">
+          <span class="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">shield_lock</span>
+          <span class="sidebar-label truncate">Security &amp; Settings</span>
+        </button>
+      </nav>
+    </aside>
+
+    <!-- Main Workspace Column -->
+    <div class="flex-1 min-w-0 flex flex-col">
+
+      <!-- Top Admin Bar -->
+      <header class="sticky top-0 z-30 h-16 bg-light-surface border-b border-light-outline-variant px-gutter-md lg:px-gutter-lg flex items-center justify-between gap-gutter-md">
+        <div class="flex items-center gap-gutter-md min-w-0">
+          <h1 id="admin-section-title" class="font-headline text-title-lg text-light-on-surface truncate">Executive Overview</h1>
+          <span class="hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-light-surface-container text-light-primary font-label text-label-sm">
+            Prototype UI • No Live Gateways
+          </span>
+        </div>
+
+        <div class="flex items-center gap-gutter-sm shrink-0">
+          <select id="admin-market-filter" aria-label="Filter by market" class="h-9 rounded border border-light-outline-variant bg-light-surface-container-low px-3 font-label text-label-md text-light-on-surface focus:border-light-primary focus:ring-0">
+            <option value="ALL">All 5 Markets</option>
+            <option value="NGN">Nigeria (NGN)</option>
+            <option value="GBP">United Kingdom (GBP)</option>
+            <option value="USD">United States (USD)</option>
+            <option value="CAD">Canada (CAD)</option>
+            <option value="GHS">Ghana (GHS)</option>
+          </select>
+
+          <button id="notif-toggle-btn" type="button" aria-label="Open notifications" class="relative w-9 h-9 rounded-full border border-light-outline-variant bg-light-surface flex items-center justify-center text-light-on-surface-variant hover:text-light-primary cursor-pointer">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">notifications</span>
+            <span class="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-light-primary"></span>
+          </button>
+
+          <div class="flex items-center gap-gutter-xs pl-2 border-l border-light-outline-variant">
+            <div class="w-8 h-8 rounded-full bg-light-primary text-light-on-primary flex items-center justify-center font-label text-label-md">SA</div>
+            <div class="hidden md:flex flex-col">
+              <span class="font-label text-label-md text-light-on-surface">Owner • Super Admin</span>
+              <span class="font-body text-body-sm text-light-on-surface-variant">2FA Active</span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- Notification Popover -->
+      <div id="notif-drawer" hidden class="fixed right-6 top-20 z-50 w-80 rounded-lg border border-light-outline-variant bg-light-surface shadow-xl p-gutter-md">
+        <div class="flex items-center justify-between mb-gutter-sm">
+          <h2 class="font-title text-title-md text-light-on-surface">System Alerts</h2>
+          <button id="close-notif-btn" type="button" class="text-light-on-surface-variant hover:text-light-on-surface cursor-pointer">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">close</span>
+          </button>
+        </div>
+        <div class="space-y-2 font-body text-body-sm">
+          <div class="p-2.5 rounded bg-warning-container text-on-warning-container">2 refund requests require Super Admin approval.</div>
+          <div class="p-2.5 rounded bg-light-error-container text-light-on-error-container">Supplier Hub #2 stock sync returned 1 SKU mismatch.</div>
+          <div class="p-2.5 rounded bg-light-surface-container text-light-on-secondary-container">3 CapCut Pro activations queued for verification.</div>
+        </div>
+      </div>
+
+      <!-- Tab Panels Container -->
+      <main class="flex-1 p-gutter-md lg:p-gutter-lg space-y-gutter-lg">
+
+        <!-- 1. OVERVIEW -->
+        <section id="tab-overview" class="admin-panel space-y-gutter-lg">
+          <!-- 8 KPI Cards -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-gutter-md">
+            <article class="rounded-md border border-light-outline-variant bg-light-surface p-gutter-md">
+              <p class="font-label text-label-md text-light-on-surface-variant">Total Revenue (30d)</p>
+              <p class="font-headline text-headline-md text-light-on-surface tabular-nums mt-1">$142,840</p>
+              <p class="font-body text-body-sm text-success mt-1">+14.2% vs last month</p>
+            </article>
+            <article class="rounded-md border border-light-outline-variant bg-light-surface p-gutter-md">
+              <p class="font-label text-label-md text-light-on-surface-variant">Actual Net Profit</p>
+              <p class="font-headline text-headline-md text-light-primary tabular-nums mt-1">$41,290</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant mt-1">28.9% blended margin</p>
+            </article>
+            <article class="rounded-md border border-light-outline-variant bg-light-surface p-gutter-md">
+              <p class="font-label text-label-md text-light-on-surface-variant">Total Orders</p>
+              <p class="font-headline text-headline-md text-light-on-surface tabular-nums mt-1">1,842</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant mt-1">1,120 Physical • 722 Digital/Sub</p>
+            </article>
+            <article class="rounded-md border border-light-outline-variant bg-light-surface p-gutter-md">
+              <p class="font-label text-label-md text-light-on-surface-variant">Active Customers</p>
+              <p class="font-headline text-headline-md text-light-on-surface tabular-nums mt-1">4,915</p>
+              <p class="font-body text-body-sm text-success mt-1">+318 new across 5 countries</p>
+            </article>
+            <article class="rounded-md border border-light-outline-variant bg-light-surface p-gutter-md">
+              <p class="font-label text-label-md text-light-on-surface-variant">Pending Fulfilments</p>
+              <p class="font-headline text-headline-sm text-light-on-surface tabular-nums mt-1">37</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant mt-1">Awaiting carrier handoff</p>
+            </article>
+            <article class="rounded-md border border-light-outline-variant bg-light-surface p-gutter-md">
+              <p class="font-label text-label-md text-light-on-surface-variant">Refund Requests</p>
+              <p class="font-headline text-headline-sm text-warning tabular-nums mt-1">2 Pending</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant mt-1">Requires Admin approval</p>
+            </article>
+            <article class="rounded-md border border-light-outline-variant bg-light-surface p-gutter-md">
+              <p class="font-label text-label-md text-light-on-surface-variant">Payment Failures</p>
+              <p class="font-headline text-headline-sm text-light-error tabular-nums mt-1">11</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant mt-1">0.6% failure rate</p>
+            </article>
+            <article class="rounded-md border border-light-outline-variant bg-light-surface p-gutter-md">
+              <p class="font-label text-label-md text-light-on-surface-variant">Supplier Alerts</p>
+              <p class="font-headline text-headline-sm text-light-error tabular-nums mt-1">3 Alerts</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant mt-1">Low stock &amp; sync latency</p>
+            </article>
+          </div>
+
+          <!-- Sales Chart & Recent Activity -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg">
+            <div class="lg:col-span-7 rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg">
+              <div class="flex items-center justify-between mb-gutter-md">
+                <div>
+                  <h2 class="font-headline text-title-lg text-light-on-surface">Revenue &amp; Profit by Division</h2>
+                  <p class="font-body text-body-sm text-light-on-surface-variant">Last 6 months across NG, UK, US, CA &amp; GH</p>
+                </div>
+                <span class="font-mono text-mono-sm text-light-primary">USD Equivalent</span>
+              </div>
+              <div class="grid grid-cols-6 gap-gutter-sm items-end h-44 pt-4 border-b border-light-outline-variant">
+                <div class="flex flex-col items-center gap-1 h-full justify-end">
+                  <div class="w-full max-w-[36px] rounded-t bg-light-primary h-20"></div>
+                  <span class="font-label text-label-sm text-light-on-surface-variant">Jul</span>
+                </div>
+                <div class="flex flex-col items-center gap-1 h-full justify-end">
+                  <div class="w-full max-w-[36px] rounded-t bg-light-primary h-24"></div>
+                  <span class="font-label text-label-sm text-light-on-surface-variant">Aug</span>
+                </div>
+                <div class="flex flex-col items-center gap-1 h-full justify-end">
+                  <div class="w-full max-w-[36px] rounded-t bg-light-primary h-28"></div>
+                  <span class="font-label text-label-sm text-light-on-surface-variant">Sep</span>
+                </div>
+                <div class="flex flex-col items-center gap-1 h-full justify-end">
+                  <div class="w-full max-w-[36px] rounded-t bg-light-primary h-24"></div>
+                  <span class="font-label text-label-sm text-light-on-surface-variant">Oct</span>
+                </div>
+                <div class="flex flex-col items-center gap-1 h-full justify-end">
+                  <div class="w-full max-w-[36px] rounded-t bg-light-primary h-32"></div>
+                  <span class="font-label text-label-sm text-light-on-surface-variant">Nov</span>
+                </div>
+                <div class="flex flex-col items-center gap-1 h-full justify-end">
+                  <div class="w-full max-w-[36px] rounded-t bg-light-primary-container h-36"></div>
+                  <span class="font-label text-label-sm text-light-primary">Dec</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="lg:col-span-5 rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg">
+              <h2 class="font-headline text-title-lg text-light-on-surface mb-gutter-md">Recent Transactions &amp; Activity</h2>
+              <div class="divide-y divide-light-outline-variant font-body text-body-sm">
+                <div class="py-2.5 flex justify-between gap-2">
+                  <div>
+                    <p class="font-semibold text-light-on-surface">Order OGS-2026-84921</p>
+                    <p class="text-light-on-surface-variant">Adaeze Okafor • Physical + Digital + Sub</p>
+                  </div>
+                  <span class="font-mono text-mono-sm text-success">+$272.00</span>
+                </div>
+                <div class="py-2.5 flex justify-between gap-2">
+                  <div>
+                    <p class="font-semibold text-light-on-surface">Refund Request #RF-108</p>
+                    <p class="text-light-on-surface-variant">Awaiting Super Admin decision</p>
+                  </div>
+                  <span class="font-mono text-mono-sm text-warning">$118.00</span>
+                </div>
+                <div class="py-2.5 flex justify-between gap-2">
+                  <div>
+                    <p class="font-semibold text-light-on-surface">Supplier Sync Completed</p>
+                    <p class="text-light-on-surface-variant">UK Tech Hub • 312 SKUs updated</p>
+                  </div>
+                  <span class="font-label text-label-sm text-light-primary">14m ago</span>
+                </div>
+                <div class="py-2.5 flex justify-between gap-2">
+                  <div>
+                    <p class="font-semibold text-light-on-surface">Payment Failure Detected</p>
+                    <p class="text-light-on-surface-variant">NGN Card 3DS timeout • Order #84905</p>
+                  </div>
+                  <span class="font-label text-label-sm text-light-error">Flagged</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. PRODUCT MANAGEMENT -->
+        <section id="tab-products" hidden class="admin-panel rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
+          <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+            <div>
+              <h2 class="font-headline text-headline-sm text-light-on-surface">Product Management &amp; Markups</h2>
+              <p class="font-body text-body-sm text-light-on-surface-variant">Create products manually, import from suppliers, set profit markups, or override individual prices.</p>
+            </div>
+            <div class="flex flex-wrap gap-gutter-sm">
+              <button type="button" class="px-gutter-md py-2 rounded border border-light-outline-variant bg-light-surface font-label text-label-md hover:border-light-primary cursor-pointer">Import Supplier SKUs</button>
+              <button type="button" class="px-gutter-md py-2 rounded bg-light-primary text-light-on-primary font-label text-label-md hover:bg-light-primary-container cursor-pointer">+ Create Product</button>
+            </div>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left font-body text-body-sm">
+              <thead class="border-b border-light-outline-variant text-light-on-surface-variant font-label text-label-md">
+                <tr>
+                  <th class="py-2.5 pr-4">Product</th>
+                  <th class="py-2.5 pr-4">Division &amp; Category</th>
+                  <th class="py-2.5 pr-4">Supplier Cost</th>
+                  <th class="py-2.5 pr-4">Markup</th>
+                  <th class="py-2.5 pr-4">Retail Price</th>
+                  <th class="py-2.5">Status</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-light-outline-variant">
+                <tr>
+                  <td class="py-3 pr-4 font-semibold text-light-on-surface">Studio Wireless ANC Headphones</td>
+                  <td class="py-3 pr-4">Physical • Electronics</td>
+                  <td class="py-3 pr-4 tabular-nums">$118.00</td>
+                  <td class="py-3 pr-4 tabular-nums text-light-primary">+60%</td>
+                  <td class="py-3 pr-4 font-semibold tabular-nums">$189.00</td>
+                  <td class="py-3"><span class="px-2 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Published</span></td>
+                </tr>
+                <tr>
+                  <td class="py-3 pr-4 font-semibold text-light-on-surface">Business &amp; Finance Notion Kit</td>
+                  <td class="py-3 pr-4">Digital • Templates</td>
+                  <td class="py-3 pr-4 tabular-nums">$0.00 (Owned)</td>
+                  <td class="py-3 pr-4 tabular-nums text-light-primary">Override</td>
+                  <td class="py-3 pr-4 font-semibold tabular-nums">$29.00</td>
+                  <td class="py-3"><span class="px-2 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Published</span></td>
+                </tr>
+                <tr>
+                  <td class="py-3 pr-4 font-semibold text-light-on-surface">Canva Pro Annual Seat</td>
+                  <td class="py-3 pr-4">Subscription • Design</td>
+                  <td class="py-3 pr-4 tabular-nums">$34.00</td>
+                  <td class="py-3 pr-4 tabular-nums text-light-primary">+58%</td>
+                  <td class="py-3 pr-4 font-semibold tabular-nums">$54.00</td>
+                  <td class="py-3"><span class="px-2 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Active</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 3. INVENTORY & SYNC -->
+        <section id="tab-inventory" hidden class="admin-panel rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
+          <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+            <div>
+              <h2 class="font-headline text-headline-sm text-light-on-surface">Inventory &amp; Supplier Stock Sync</h2>
+              <p class="font-body text-body-sm text-light-on-surface-variant">Automatic stock sync status, manual adjustments, low-stock alerts, and sync error reports.</p>
+            </div>
+            <button type="button" class="px-gutter-md py-2 rounded bg-light-primary text-light-on-primary font-label text-label-md cursor-pointer">Run Manual Sync</button>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-md">
+            <div class="p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low">
+              <p class="font-label text-label-md text-light-on-surface-variant">Low-Stock Alerts</p>
+              <p class="font-headline text-headline-sm text-warning mt-1">8 SKUs &lt; 10 units</p>
+            </div>
+            <div class="p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low">
+              <p class="font-label text-label-md text-light-on-surface-variant">Out-of-Stock Hidden</p>
+              <p class="font-headline text-headline-sm text-light-on-surface mt-1">4 SKUs</p>
+            </div>
+            <div class="p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low">
+              <p class="font-label text-label-md text-light-on-surface-variant">Sync Error Reports</p>
+              <p class="font-headline text-headline-sm text-light-error mt-1">1 SKU Mismatch</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. ORDERS & FULFILMENT -->
+        <section id="tab-orders" hidden class="admin-panel rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
+          <h2 class="font-headline text-headline-sm text-light-on-surface">Orders &amp; Fulfilment</h2>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left font-body text-body-sm">
+              <thead class="border-b border-light-outline-variant text-light-on-surface-variant font-label text-label-md">
+                <tr>
+                  <th class="py-2.5 pr-4">Order ID</th>
+                  <th class="py-2.5 pr-4">Customer</th>
+                  <th class="py-2.5 pr-4">Payment</th>
+                  <th class="py-2.5 pr-4">Supplier Fulfilment</th>
+                  <th class="py-2.5 pr-4">Tracking</th>
+                  <th class="py-2.5">Shipping</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-light-outline-variant">
+                <tr>
+                  <td class="py-3 pr-4 font-mono text-mono-sm">OGS-2026-84921</td>
+                  <td class="py-3 pr-4">Adaeze Okafor (US)</td>
+                  <td class="py-3 pr-4 text-success">Verified</td>
+                  <td class="py-3 pr-4">Submitted to Hub</td>
+                  <td class="py-3 pr-4 font-mono text-mono-sm">DHL-8829-4410-UK</td>
+                  <td class="py-3"><span class="px-2 py-0.5 rounded-full bg-light-surface-container text-light-primary font-label text-label-sm">In Transit</span></td>
+                </tr>
+                <tr>
+                  <td class="py-3 pr-4 font-mono text-mono-sm">OGS-2026-84918</td>
+                  <td class="py-3 pr-4">Kwame Mensah (GH)</td>
+                  <td class="py-3 pr-4 text-success">Verified</td>
+                  <td class="py-3 pr-4">Delivered</td>
+                  <td class="py-3 pr-4 font-mono text-mono-sm">FDX-1904-GH</td>
+                  <td class="py-3"><span class="px-2 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Delivered</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 5. DIGITAL PRODUCTS -->
+        <section id="tab-digital" hidden class="admin-panel rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
+          <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+            <div>
+              <h2 class="font-headline text-headline-sm text-light-on-surface">Digital Products &amp; Secure Delivery</h2>
+              <p class="font-body text-body-sm text-light-on-surface-variant">Upload PDF, e-book, template, and video files; configure signed download limits and monitor deliveries.</p>
+            </div>
+            <button type="button" class="px-gutter-md py-2 rounded bg-light-primary text-light-on-primary font-label text-label-md cursor-pointer">Upload Digital File</button>
+          </div>
+          <div class="p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low font-body text-body-sm">
+            418 digital downloads delivered in the last 30 days • 99.8% instant link verification rate.
+          </div>
+        </section>
+
+        <!-- 6. SUBSCRIPTIONS -->
+        <section id="tab-subscriptions" hidden class="admin-panel rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
+          <h2 class="font-headline text-headline-sm text-light-on-surface">Subscription Management</h2>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-md">
+            <div class="p-gutter-md rounded border border-light-outline-variant">
+              <p class="font-title text-title-md text-light-on-surface">Canva Pro</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant">184 Active • 2 Pending Activation</p>
+            </div>
+            <div class="p-gutter-md rounded border border-light-outline-variant">
+              <p class="font-title text-title-md text-light-on-surface">CapCut Pro</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant">92 Active • 14 Expiring in 7d</p>
+            </div>
+            <div class="p-gutter-md rounded border border-light-outline-variant">
+              <p class="font-title text-title-md text-light-on-surface">Netflix Premium 4K</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant">128 Active • 1 Failed Activation</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 7. PAYMENT MANAGEMENT -->
+        <section id="tab-payments" hidden class="admin-panel rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
+          <h2 class="font-headline text-headline-sm text-light-on-surface">Payment Management &amp; Reconciliation</h2>
+          <p class="font-body text-body-sm text-light-on-surface-variant">Gateway configuration status (interface prototype — no live secret keys or credentials exposed).</p>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-md">
+            <div class="p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low">
+              <p class="font-title text-title-md text-light-on-surface">International Cards (USD/GBP/CAD)</p>
+              <p class="font-label text-label-sm text-warning mt-1">Sandbox Mode (Not Connected)</p>
+            </div>
+            <div class="p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low">
+              <p class="font-title text-title-md text-light-on-surface">Nigeria &amp; Ghana Gateway (NGN/GHS)</p>
+              <p class="font-label text-label-sm text-warning mt-1">Sandbox Mode (Not Connected)</p>
+            </div>
+            <div class="p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low">
+              <p class="font-title text-title-md text-light-on-surface">Financial Reconciliation</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant mt-1">11 failed transactions queued for review</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 8. REFUND MANAGEMENT (REQUIRES ADMIN APPROVAL) -->
+        <section id="tab-refunds" hidden class="admin-panel rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
+          <div class="flex flex-wrap items-center justify-between gap-gutter-sm">
+            <div>
+              <h2 class="font-headline text-headline-sm text-light-on-surface">Refund Management</h2>
+              <p class="font-body text-body-sm text-light-on-surface-variant">All refunds require explicit Super Administrator approval before processing.</p>
+            </div>
+            <span class="px-3 py-1 rounded-full bg-warning-container text-on-warning-container font-label text-label-md">Human Approval Required</span>
+          </div>
+
+          <div id="refund-requests-list" class="divide-y divide-light-outline-variant">
+            <div class="refund-row py-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
+              <div>
+                <p class="font-title text-title-md text-light-on-surface">Request <span class="font-mono text-mono-sm">#RF-108</span> • Velocity Knit Running Sneakers</p>
+                <p class="font-body text-body-sm text-light-on-surface-variant">Customer: Tunde Bakare (NG) • Reason: Wrong size received • Amount: <strong class="tabular-nums">$118.00</strong></p>
+              </div>
+              <div class="flex items-center gap-gutter-sm refund-actions">
+                <button type="button" class="approve-refund-btn px-gutter-md py-2 rounded bg-light-primary text-light-on-primary font-label text-label-md hover:bg-light-primary-container cursor-pointer">Approve Refund</button>
+                <button type="button" class="reject-refund-btn px-gutter-md py-2 rounded border border-light-error text-light-error bg-light-surface font-label text-label-md hover:bg-light-error-container cursor-pointer">Reject</button>
+              </div>
+            </div>
+
+            <div class="refund-row py-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
+              <div>
+                <p class="font-title text-title-md text-light-on-surface">Request <span class="font-mono text-mono-sm">#RF-109</span> • CapCut Pro 6-Month Plan</p>
+                <p class="font-body text-body-sm text-light-on-surface-variant">Customer: Sarah Jenkins (UK) • Reason: Duplicate checkout • Amount: <strong class="tabular-nums">$38.00</strong></p>
+              </div>
+              <div class="flex items-center gap-gutter-sm refund-actions">
+                <button type="button" class="approve-refund-btn px-gutter-md py-2 rounded bg-light-primary text-light-on-primary font-label text-label-md hover:bg-light-primary-container cursor-pointer">Approve Refund</button>
+                <button type="button" class="reject-refund-btn px-gutter-md py-2 rounded border border-light-error text-light-error bg-light-surface font-label text-label-md hover:bg-light-error-container cursor-pointer">Reject</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 9. SUPPLIER MANAGEMENT -->
+        <section id="tab-suppliers" hidden class="admin-panel rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
+          <h2 class="font-headline text-headline-sm text-light-on-surface">Supplier Directory &amp; API Status</h2>
+          <p class="font-body text-body-sm text-light-on-surface-variant">Monitor supplier fulfilment performance, shipping feeds, and API endpoints (credentials masked).</p>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
+            <div class="p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low">
+              <div class="flex justify-between mb-1">
+                <span class="font-title text-title-md text-light-on-surface">GlobalTech Electronics Hub</span>
+                <span class="font-label text-label-sm text-success">99.2% On-Time</span>
+              </div>
+              <p class="font-body text-body-sm text-light-on-surface-variant">412 imported SKUs • API Status: Ready for connection</p>
+            </div>
+            <div class="p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low">
+              <div class="flex justify-between mb-1">
+                <span class="font-title text-title-md text-light-on-surface">West Africa &amp; UK Fashion Direct</span>
+                <span class="font-label text-label-sm text-warning">1 Sync Warning</span>
+              </div>
+              <p class="font-body text-body-sm text-light-on-surface-variant">288 imported SKUs • API Status: Ready for connection</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 10. PROMOTIONS -->
+        <section id="tab-promotions" hidden class="admin-panel rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
+          <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+            <h2 class="font-headline text-headline-sm text-light-on-surface">Promotions &amp; Coupons</h2>
+            <button type="button" class="px-gutter-md py-2 rounded bg-light-primary text-light-on-primary font-label text-label-md cursor-pointer">+ Create Coupon</button>
+          </div>
+          <div class="p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low flex flex-wrap items-center justify-between gap-gutter-md">
+            <div>
+              <p class="font-mono text-mono-sm text-light-primary">OGS15</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant">15% Off Digital &amp; Physical Bundle • 412 / 1,000 uses • Expires 31 Dec 2026</p>
+            </div>
+            <span class="px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Active</span>
+          </div>
+        </section>
+
+        <!-- 11. CUSTOMERS -->
+        <section id="tab-customers" hidden class="admin-panel rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
+          <h2 class="font-headline text-headline-sm text-light-on-surface">Customer Management</h2>
+          <p class="font-body text-body-sm text-light-on-surface-variant">4,915 registered customers across Nigeria, UK, US, Canada, and Ghana.</p>
+          <div class="p-gutter-md rounded border border-light-outline-variant flex flex-wrap items-center justify-between gap-gutter-md">
+            <div>
+              <p class="font-title text-title-md text-light-on-surface">Adaeze Okafor</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant">6 orders • 4 digital downloads • 2 active subscriptions • 1 open support ticket</p>
+            </div>
+            <span class="px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Active</span>
+          </div>
+        </section>
+
+        <!-- 12. REVIEWS & RATINGS -->
+        <section id="tab-reviews" hidden class="admin-panel rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
+          <h2 class="font-headline text-headline-sm text-light-on-surface">Verified Reviews &amp; Moderation</h2>
+          <div class="p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low flex flex-wrap items-center justify-between gap-gutter-md">
+            <div>
+              <p class="font-title text-title-md text-light-on-surface">4.9 ★ — Studio Wireless ANC Headphones</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant">Verified Purchase • 0 reported reviews pending moderation</p>
+            </div>
+            <span class="font-label text-label-md text-success">Approved</span>
+          </div>
+        </section>
+
+        <!-- 13. BUSINESS INTELLIGENCE -->
+        <section id="tab-bi" hidden class="admin-panel rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
+          <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+            <div>
+              <h2 class="font-headline text-headline-sm text-light-on-surface">Business Intelligence &amp; Country Performance</h2>
+              <p class="font-body text-body-sm text-light-on-surface-variant">Revenue, actual profit, gateway conversion, and downloadable reports.</p>
+            </div>
+            <button type="button" class="px-gutter-md py-2 rounded border border-light-primary text-light-primary font-label text-label-md hover:bg-light-surface-container-low cursor-pointer">Export CSV Report</button>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-gutter-sm">
+            <div class="p-3 rounded bg-light-surface-container-low border border-light-outline-variant">
+              <p class="font-label text-label-sm text-light-on-surface-variant">Nigeria (NGN)</p>
+              <p class="font-headline text-title-lg text-light-on-surface tabular-nums">$46,200</p>
+            </div>
+            <div class="p-3 rounded bg-light-surface-container-low border border-light-outline-variant">
+              <p class="font-label text-label-sm text-light-on-surface-variant">United Kingdom</p>
+              <p class="font-headline text-title-lg text-light-on-surface tabular-nums">$34,120</p>
+            </div>
+            <div class="p-3 rounded bg-light-surface-container-low border border-light-outline-variant">
+              <p class="font-label text-label-sm text-light-on-surface-variant">United States</p>
+              <p class="font-headline text-title-lg text-light-on-surface tabular-nums">$38,900</p>
+            </div>
+            <div class="p-3 rounded bg-light-surface-container-low border border-light-outline-variant">
+              <p class="font-label text-label-sm text-light-on-surface-variant">Canada (CAD)</p>
+              <p class="font-headline text-title-lg text-light-on-surface tabular-nums">$14,420</p>
+            </div>
+            <div class="p-3 rounded bg-light-surface-container-low border border-light-outline-variant">
+              <p class="font-label text-label-sm text-light-on-surface-variant">Ghana (GHS)</p>
+              <p class="font-headline text-title-lg text-light-on-surface tabular-nums">$9,200</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 14. AI MANAGEMENT ASSISTANT -->
+        <section id="tab-ai-assistant" hidden class="admin-panel rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
+          <div class="flex flex-wrap items-center justify-between gap-gutter-sm">
+            <div class="flex items-center gap-gutter-sm">
+              <span class="material-symbols-outlined text-headline-sm text-light-primary" aria-hidden="true">auto_awesome</span>
+              <div>
+                <h2 class="font-headline text-headline-sm text-light-on-surface">AI Management Assistant</h2>
+                <p class="font-body text-body-sm text-light-on-surface-variant">Monitors transactions, suppliers, payment failures, and complaints. Sensitive actions require Super Admin approval.</p>
+              </div>
+            </div>
+            <span class="px-2.5 py-0.5 rounded-full bg-light-surface-container text-light-primary font-label text-label-sm">Approval Guardrails On</span>
+          </div>
+
+          <div class="rounded-md bg-light-surface-container-low border border-light-outline-variant p-gutter-md space-y-3">
+            <p class="font-body text-body-sm text-light-on-surface">
+              <strong>Operational Summary:</strong> 11 NGN 3DS payment timeouts detected in the last 4 hours; 1 supplier SKU mismatch flagged; 2 refund requests awaiting your review.
+            </p>
+            <div class="p-3 rounded bg-light-surface border border-light-outline-variant flex flex-wrap items-center justify-between gap-gutter-sm">
+              <span class="font-body text-body-sm text-light-on-surface-variant">AI cannot independently issue refunds, alter payment gateways, or change permissions.</span>
+              <button type="button" class="px-3 py-1.5 rounded bg-light-primary text-light-on-primary font-label text-label-md cursor-pointer">Send Automated Customer Ack</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 15. SECURITY & SETTINGS -->
+        <section id="tab-security" hidden class="admin-panel rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
+          <h2 class="font-headline text-headline-sm text-light-on-surface">Security, Audit Logs &amp; Phased Country Activation</h2>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
+            <div class="p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low space-y-2">
+              <p class="font-title text-title-md text-light-on-surface">Super Admin Security</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant">Two-Factor Authentication: <strong class="text-success">Active</strong></p>
+              <p class="font-body text-body-sm text-light-on-surface-variant">Last Backup: 17 Dec 2026, 04:00 UTC</p>
+              <p class="font-body text-body-sm text-light-on-surface-variant">Audit Log: 0 unauthorized login attempts</p>
+            </div>
+            <div class="p-gutter-md rounded border border-light-outline-variant bg-light-surface-container-low space-y-2">
+              <p class="font-title text-title-md text-light-on-surface">Phased Country Activation</p>
+              <div class="flex flex-wrap gap-2">
+                <span class="px-2.5 py-1 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Nigeria • Active</span>
+                <span class="px-2.5 py-1 rounded-full bg-success-container text-on-success-container font-label text-label-sm">UK • Active</span>
+                <span class="px-2.5 py-1 rounded-full bg-success-container text-on-success-container font-label text-label-sm">US • Active</span>
+                <span class="px-2.5 py-1 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Canada • Active</span>
+                <span class="px-2.5 py-1 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Ghana • Active</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </main>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const sidebar = document.getElementById('admin-sidebar');
+      const toggleBtn = document.getElementById('toggle-sidebar-btn');
+      const labels = document.querySelectorAll('.sidebar-label');
+      let collapsed = false;
+
+      if (toggleBtn && sidebar) {
+        toggleBtn.addEventListener('click', function () {
+          collapsed = !collapsed;
+          sidebar.classList.toggle('w-64', !collapsed);
+          sidebar.classList.toggle('w-16', collapsed);
+          labels.forEach(function (el) {
+            el.hidden = collapsed;
+          });
+        });
+      }
+
+      const navBtns = document.querySelectorAll('.admin-nav-btn');
+      const panels = document.querySelectorAll('.admin-panel');
+      const titleEl = document.getElementById('admin-section-title');
+
+      navBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const target = btn.getAttribute('data-admin-tab');
+          navBtns.forEach(function (b) {
+            b.setAttribute('aria-selected', 'false');
+            b.className = 'admin-nav-btn w-full flex items-center justify-between gap-gutter-sm px-3 py-2 rounded text-light-on-surface-variant hover:bg-light-surface-container-low font-label text-label-md cursor-pointer';
+          });
+          btn.setAttribute('aria-selected', 'true');
+          btn.className = 'admin-nav-btn w-full flex items-center justify-between gap-gutter-sm px-3 py-2 rounded bg-light-surface-container text-light-primary font-label text-label-md cursor-pointer';
+
+          panels.forEach(function (p) {
+            p.hidden = p.id !== 'tab-' + target;
+          });
+
+          const lbl = btn.querySelector('.sidebar-label');
+          if (titleEl && lbl) titleEl.textContent = lbl.textContent.trim();
+        });
+      });
+
+      // Notifications
+      const notifBtn = document.getElementById('notif-toggle-btn');
+      const notifDrawer = document.getElementById('notif-drawer');
+      const closeNotif = document.getElementById('close-notif-btn');
+      if (notifBtn && notifDrawer) {
+        notifBtn.addEventListener('click', function () { notifDrawer.hidden = !notifDrawer.hidden; });
+      }
+      if (closeNotif && notifDrawer) {
+        closeNotif.addEventListener('click', function () { notifDrawer.hidden = true; });
+      }
+
+      // Refund approval / rejection controls
+      let pendingRefunds = 2;
+      const refundBadge = document.getElementById('sidebar-refund-count');
+
+      document.querySelectorAll('.approve-refund-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const actions = btn.closest('.refund-actions');
+          if (!actions) return;
+          actions.innerHTML = '<span class="px-3 py-1 rounded-full bg-success-container text-on-success-container font-label text-label-md">Approved by Super Admin</span>';
+          pendingRefunds = Math.max(0, pendingRefunds - 1);
+          if (refundBadge) refundBadge.textContent = String(pendingRefunds);
+        });
+      });
+
+      document.querySelectorAll('.reject-refund-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const actions = btn.closest('.refund-actions');
+          if (!actions) return;
+          actions.innerHTML = '<span class="px-3 py-1 rounded-full bg-light-error-container text-light-on-error-container font-label text-label-md">Rejected by Super Admin</span>';
+          pendingRefunds = Math.max(0, pendingRefunds - 1);
+          if (refundBadge) refundBadge.textContent = String(pendingRefunds);
+        });
+      });
+    })();
+  </script>
+
+
+</body></html>

@@ -1,0 +1,1267 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OGS Market — International Physical, Digital &amp; Subscription Marketplace</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="fe27c69838bcb43f===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#14532D',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#78350F',
+        'light-primary': '#0035C5',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#0047FF',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#4658AC',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#EFF4FF',
+        'light-on-secondary-container': '#00228A',
+        'light-tertiary': '#8D1C00',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#FFDAD2',
+        'light-on-tertiary-container': '#621100',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FFFFFF',
+        'light-on-background': '#111827',
+        'light-surface': '#FFFFFF',
+        'light-surface-dim': '#F3F4F6',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F6F8FF',
+        'light-surface-container': '#EFF4FF',
+        'light-surface-container-high': '#E6EEFF',
+        'light-surface-container-highest': '#DCE7FF',
+        'light-on-surface': '#111827',
+        'light-surface-variant': '#F3F4F6',
+        'light-on-surface-variant': '#525866',
+        'light-outline': '#6B7280',
+        'light-outline-variant': '#E5E7EB',
+        'light-inverse-surface': '#1F2937',
+        'light-inverse-on-surface': '#F9FAFB',
+        'light-inverse-primary': '#B9C3FF',
+        'light-shadow': '#000000',
+        'light-scrim': '#000000',
+        'dark-primary': '#B9C3FF',
+        'dark-on-primary': '#00228A',
+        'dark-primary-container': '#0047FF',
+        'dark-on-primary-container': '#FFFFFF',
+        'dark-secondary': '#B9C3FF',
+        'dark-on-secondary': '#11277B',
+        'dark-secondary-container': '#2D3F93',
+        'dark-on-secondary-container': '#DDE1FF',
+        'dark-tertiary': '#FFB4A2',
+        'dark-on-tertiary': '#621100',
+        'dark-tertiary-container': '#B82800',
+        'dark-on-tertiary-container': '#FFD1C6',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#11131D',
+        'dark-on-background': '#E2E1F0',
+        'dark-surface': '#11131D',
+        'dark-surface-dim': '#11131D',
+        'dark-surface-bright': '#282934',
+        'dark-surface-container-lowest': '#0C0E17',
+        'dark-surface-container-low': '#191B25',
+        'dark-surface-container': '#1D1F29',
+        'dark-surface-container-high': '#282934',
+        'dark-surface-container-highest': '#33343F',
+        'dark-on-surface': '#E2E1F0',
+        'dark-surface-variant': '#2E303A',
+        'dark-on-surface-variant': '#C4C5DA',
+        'dark-outline': '#8E8FA3',
+        'dark-outline-variant': '#374151',
+        'dark-inverse-surface': '#E2E1F0',
+        'dark-inverse-on-surface': '#1F2937',
+        'dark-inverse-primary': '#0046FA',
+        'dark-shadow': '#000000',
+        'dark-scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '56px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Instrument Sans"', 'sans-serif'],
+        'headline': ['"Instrument Sans"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['48px', { lineHeight: '54px', letterSpacing: '-0.96px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.48px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '40px', letterSpacing: '-0.48px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '32px', letterSpacing: '-0.24px', fontWeight: '600' }],
+        'headline-sm': ['20px', { lineHeight: '28px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '240ms',
+        'surface-exit': '160ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-light-background text-light-on-background font-body antialiased">
+  <div class="min-h-screen flex flex-col bg-light-surface">
+
+    <!-- Top Utility Announcement Bar -->
+    <div class="bg-light-surface-container border-b border-light-outline-variant">
+      <div class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl py-2 flex flex-wrap items-center justify-between gap-gutter-sm">
+        <p class="font-body text-body-sm text-light-on-secondary-container">
+          Shipping to <strong class="font-semibold">Nigeria, United Kingdom, United States, Canada &amp; Ghana</strong> • Instant digital &amp; subscription delivery worldwide
+        </p>
+        <div class="flex items-center gap-gutter-md">
+          <a href="#track-order" class="font-label text-label-md text-light-primary hover:underline">Track Order</a>
+          <a href="#support" class="font-label text-label-md text-light-on-surface-variant hover:text-light-primary">24/7 Support</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Primary Sticky Header -->
+    <header class="sticky top-0 z-40 bg-light-surface border-b border-light-outline-variant">
+      <div class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl py-3 flex flex-wrap md:flex-nowrap items-center justify-between gap-gutter-sm lg:gap-gutter-lg">
+
+        <!-- Brand Mark: OGS Market -->
+        <a href="#top" class="flex items-center gap-gutter-sm shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary rounded">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrAQszaW_lVUBDXJ1jKvp9fzoX4CRwHULN9mcsceRobguygomUdv0cKao5OrEiiuqZ9NezBBw3XnFkF_yE2It6Qe11lYXk6gnAn3RXhm62M-qm0zFomKQjJx3wb3TURGGzu04xcuogiGDcv7RgtzoSpjVgTYQScdZPrsX8iasC9BpTJv8bOsyCrrbdntne49zCUdBqFkP5vO2XmU5-SuheQQ-Kc2Rlk_4V96zzMpguY2TNkEtz_S5savQhQ" alt="OGS Market monogram logo" class="w-10 h-10 rounded object-cover border border-light-outline-variant" data-stitch-original-src="76c94f02c257ace9===../../uploads/whatsapp-image-2026-12-15-at-10-50-20-pm-92f72c.jpg">
+          <div class="flex flex-col">
+            <span class="font-headline text-title-lg text-light-on-surface tracking-tight">OGS Market</span>
+            <span class="font-label text-label-sm text-light-on-surface-variant hidden sm:block">International Marketplace</span>
+          </div>
+        </a>
+
+        <!-- Intelligent Search Bar -->
+        <div class="flex-1 max-w-xl relative hidden md:block min-w-0">
+          <form id="header-search-form" data-component-id="searchbar-with-suggestions" data-component-type="searchbar" data-component-variant="with-suggestions" role="search" class="relative w-full">
+            <div class="flex items-center w-full rounded border border-light-outline-variant bg-light-surface-container-low focus-within:border-light-primary focus-within:bg-light-surface transition-colors duration-state-change ease-state-change">
+              <input id="marketplace-search" type="search" aria-label="Search OGS Market" placeholder="Search electronics, fashion, e-books, Canva Pro, Netflix..." role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="search-suggestions-list" class="w-full bg-transparent border-0 px-gutter-md py-2.5 font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:ring-0">
+              <button type="submit" aria-label="Submit search" class="inline-flex items-center justify-center px-gutter-md py-2 text-light-primary hover:text-light-primary-container cursor-pointer">
+                <span class="material-symbols-outlined text-title-lg" aria-hidden="true">search</span>
+              </button>
+            </div>
+
+            <!-- Live Intelligent Search Dropdown -->
+            <ul id="search-suggestions-list" role="listbox" aria-label="Search suggestions" hidden class="absolute left-0 right-0 mt-gutter-xs rounded-md border border-light-outline-variant bg-light-surface shadow-lg divide-y divide-light-outline-variant z-50">
+              <li role="option" data-query="Canva Pro" class="px-gutter-md py-2.5 flex items-center justify-between hover:bg-light-surface-container-low cursor-pointer">
+                <span data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface">Canva Pro (12-Month Authorised Plan)</span>
+                <span class="font-label text-label-sm text-light-primary bg-light-surface-container px-2 py-0.5 rounded-full">Subscription</span>
+              </li>
+              <li role="option" data-query="Studio Wireless ANC Headphones" class="px-gutter-md py-2.5 flex items-center justify-between hover:bg-light-surface-container-low cursor-pointer">
+                <span data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface">Studio Wireless ANC Headphones</span>
+                <span class="font-label text-label-sm text-light-on-surface-variant bg-light-surface-variant px-2 py-0.5 rounded-full">Physical</span>
+              </li>
+              <li role="option" data-query="UI &amp; Business Notion Template Bundle" class="px-gutter-md py-2.5 flex items-center justify-between hover:bg-light-surface-container-low cursor-pointer">
+                <span data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface">UI &amp; Business Notion Template Bundle (PDF + Kit)</span>
+                <span class="font-label text-label-sm text-light-primary bg-light-surface-container px-2 py-0.5 rounded-full">Digital</span>
+              </li>
+            </ul>
+          </form>
+        </div>
+
+        <!-- Right Controls: Country/Currency, Wishlist, Account, Cart -->
+        <div class="flex items-center gap-gutter-xs sm:gap-gutter-sm lg:gap-gutter-md shrink-0">
+
+          <!-- Country & Currency Selector -->
+          <div class="relative">
+            <label for="country-currency-select" class="sr-only">Country and Currency</label>
+            <div class="h-10 flex items-center gap-1.5 px-2.5 sm:px-3 rounded border border-light-outline-variant bg-light-surface-container-low hover:border-light-primary transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-title-md text-light-primary hidden sm:inline-block" aria-hidden="true">public</span>
+              <select id="country-currency-select" aria-label="Select country and currency" class="max-w-[116px] sm:max-w-none bg-transparent border-0 p-0 pr-5 font-label text-label-md text-light-on-surface focus:ring-0 cursor-pointer">
+                <option value="NGN">Nigeria • NGN (₦)</option>
+                <option value="GBP">United Kingdom • GBP (£)</option>
+                <option value="USD" selected>United States • USD ($)</option>
+                <option value="CAD">Canada • CAD ($)</option>
+                <option value="GHS">Ghana • GHS (GH₵)</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Wishlist Icon -->
+          <button id="wishlist-header-btn" data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Open wishlist" class="relative inline-flex items-center justify-center w-10 h-10 rounded-full border border-light-outline-variant bg-light-surface text-light-on-surface-variant hover:text-light-primary hover:bg-light-surface-container-low transition-colors duration-state-change cursor-pointer">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">favorite</span>
+            <span id="wishlist-count-badge" data-component-id="badge-numeric" data-component-type="badge" data-component-variant="numeric" aria-hidden="true" class="absolute -top-1 -right-1 inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-light-primary text-light-on-primary tabular-nums">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm">2</span>
+            </span>
+          </button>
+
+          <!-- Account Icon -->
+          <a href="#account" aria-label="Customer account" class="inline-flex items-center justify-center gap-gutter-xs w-10 h-10 xl:w-auto xl:px-3 rounded-full border border-light-outline-variant bg-light-surface text-light-on-surface hover:bg-light-surface-container-low hover:border-light-primary transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant" aria-hidden="true">person</span>
+            <span class="hidden xl:inline font-label text-label-md text-light-on-surface">Account</span>
+          </a>
+
+          <!-- Shopping Cart Button -->
+          <button id="cart-header-btn" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="relative inline-flex items-center justify-center gap-gutter-xs h-10 px-3 sm:px-gutter-md rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">shopping_cart</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg hidden sm:inline">Cart</span>
+            <span id="cart-count-badge" data-component-id="badge-numeric" data-component-type="badge" data-component-variant="numeric" class="inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full bg-light-surface text-light-primary tabular-nums">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm">3</span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Secondary Division Navigation Bar -->
+      <nav aria-label="Marketplace divisions" class="border-t border-light-outline-variant bg-light-surface">
+        <div class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl py-2.5 flex items-center justify-between gap-gutter-md overflow-x-auto">
+          <div class="flex items-center gap-gutter-sm shrink-0">
+            <button data-division-filter="all" data-component-id="chip-filter-selected" data-component-type="chip" data-component-variant="filter" aria-pressed="true" type="button" class="division-tab inline-flex items-center px-gutter-md py-1.5 rounded-full border border-light-primary bg-light-surface-container text-light-primary transition-colors duration-state-change cursor-pointer">
+              <span data-design-text-token="label-md" class="font-label text-label-md">All Marketplace</span>
+            </button>
+            <button data-division-filter="physical" data-component-id="chip-action" data-component-type="chip" data-component-variant="action" aria-pressed="false" type="button" class="division-tab inline-flex items-center px-gutter-md py-1.5 rounded-full border border-light-outline-variant bg-light-surface text-light-on-surface hover:bg-light-surface-container-low hover:border-light-primary transition-colors duration-state-change cursor-pointer">
+              <span data-design-text-token="label-md" class="font-label text-label-md">Physical Products</span>
+            </button>
+            <button data-division-filter="digital" data-component-id="chip-action" data-component-type="chip" data-component-variant="action" aria-pressed="false" type="button" class="division-tab inline-flex items-center px-gutter-md py-1.5 rounded-full border border-light-outline-variant bg-light-surface text-light-on-surface hover:bg-light-surface-container-low hover:border-light-primary transition-colors duration-state-change cursor-pointer">
+              <span data-design-text-token="label-md" class="font-label text-label-md">Digital Products</span>
+            </button>
+            <button data-division-filter="subscription" data-component-id="chip-action" data-component-type="chip" data-component-variant="action" aria-pressed="false" type="button" class="division-tab inline-flex items-center px-gutter-md py-1.5 rounded-full border border-light-outline-variant bg-light-surface text-light-on-surface hover:bg-light-surface-container-low hover:border-light-primary transition-colors duration-state-change cursor-pointer">
+              <span data-design-text-token="label-md" class="font-label text-label-md">Subscriptions</span>
+            </button>
+            <a href="#special-offers" class="font-label text-label-md text-light-primary px-gutter-sm py-1.5 hover:underline shrink-0">Special Offers</a>
+          </div>
+
+          <button id="open-ai-assistant-nav" data-component-id="chip-with-icon" data-component-type="chip" data-component-variant="with-icon" type="button" class="inline-flex items-center gap-gutter-xs px-gutter-md py-1.5 rounded-full border border-light-outline-variant bg-light-surface-container-low text-light-on-surface hover:border-light-primary transition-colors duration-state-change cursor-pointer shrink-0">
+            <span class="material-symbols-outlined text-body-md text-light-primary" aria-hidden="true">auto_awesome</span>
+            <span data-design-text-token="label-md" class="font-label text-label-md">AI Shopping Assistant</span>
+          </button>
+        </div>
+      </nav>
+    </header>
+
+    <main id="top" class="flex-1">
+
+      <!-- Currency Settlement Notice Banner -->
+      <div class="bg-light-surface-container-low border-b border-light-outline-variant">
+        <div class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl py-2 flex flex-wrap items-center justify-between gap-gutter-sm">
+          <p id="currency-status-banner" class="font-body text-body-sm text-light-on-surface-variant">
+            Viewing prices in <strong class="text-light-on-surface">United States — USD ($)</strong>. Checkout clearly displays your gateway settlement currency before payment.
+          </p>
+          <span class="font-mono text-mono-sm text-light-primary">NG • UK • US • CA • GH</span>
+        </div>
+      </div>
+
+      <!-- Hero Promotional Section -->
+      <section class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl pt-gutter-lg pb-gutter-xl">
+        <div class="rounded-xl bg-light-surface-container-low border border-light-outline-variant overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-center">
+          <div class="lg:col-span-6 p-gutter-lg lg:p-12 flex flex-col gap-gutter-md">
+            <div class="inline-flex items-center gap-gutter-xs self-start px-3 py-1 rounded-full bg-light-surface-container text-light-primary">
+              <span class="material-symbols-outlined text-body-md" aria-hidden="true">verified</span>
+              <span class="font-label text-label-md">One Marketplace • Three Divisions</span>
+            </div>
+            <h1 class="font-headline text-display-lg-mobile lg:text-display-lg text-light-on-surface text-balance">
+              Shop physical goods, digital downloads, and subscriptions globally.
+            </h1>
+            <p class="font-body text-body-lg text-light-on-surface-variant max-w-prose text-pretty">
+              Curated electronics, fashion, and home essentials shipped across Nigeria, the UK, US, Canada, and Ghana—alongside instant digital files and authorised software plans.
+            </p>
+            <div class="flex flex-wrap items-center gap-gutter-md pt-gutter-xs">
+              <a href="#trending-products" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-3 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Shop Trending</span>
+                <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_forward</span>
+              </a>
+              <a href="#subscriptions-section" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center px-gutter-lg py-3 rounded bg-light-surface text-light-primary border border-light-outline-variant hover:bg-light-surface-container transition-colors duration-state-change">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Explore Subscriptions</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="lg:col-span-6 h-full min-h-[280px] lg:min-h-[420px] bg-light-surface-container">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrA-x7oKWxTBiAuGoRgE6VE3ce_HNa_OAJRCjCCMMv2XCyGYpWE-GdjNfAmL29VnCJL0rXIMnwIBb0Yu8Ifjno8xS0V53lwPxdZasFP1jQGo-IA50niKbd0lLIWE7ssoCAu6F-q0S5tu-Iu4mtKcRwAzGYlDrCppNIODpM8qI-kq1OsTfk5-8KMFU1tBLw6EOAGXnRiMVQW2L-W2iEemWhJGKFBFgFO1-0JyeTsO8XmTV2yVrYXD" alt="Curated international electronics, wireless headphones, wristwatch, and laptop on OGS Market" class="w-full h-full object-cover" data-stitch-original-src="e47ee9aaaf2605d0===../../images/hero_showcase.jpg">
+          </div>
+        </div>
+      </section>
+
+      <!-- Three Major Shopping Divisions -->
+      <section class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl pb-section">
+        <div class="flex flex-wrap items-end justify-between gap-gutter-md mb-gutter-lg">
+          <div>
+            <h2 class="font-headline text-headline-md text-light-on-surface">Shop by Division</h2>
+            <p class="font-body text-body-md text-light-on-surface-variant">Three unified shopping experiences under OGS Market</p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-lg items-stretch">
+          <!-- Division 1: Physical Products -->
+          <a href="#trending-products" data-division-jump="physical" data-component-id="card-interactive" data-component-type="card" data-component-variant="interactive" class="h-full flex flex-col justify-between rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg hover:border-light-primary hover:shadow-md transition-all duration-state-change">
+            <div>
+              <div class="w-12 h-12 rounded-md bg-light-surface-container text-light-primary flex items-center justify-center mb-gutter-md">
+                <span class="material-symbols-outlined text-headline-md" aria-hidden="true">inventory_2</span>
+              </div>
+              <h3 data-design-text-token="title-lg" class="font-title text-title-lg text-light-on-surface mb-gutter-xs">Physical Products</h3>
+              <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant mb-gutter-md">
+                Electronics, phones, computers, fashion, shoes, watches, beauty, home &amp; kitchen, furniture, and everyday essentials.
+              </p>
+            </div>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-primary inline-flex items-center gap-gutter-xs">
+              Browse 15 categories <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_forward</span>
+            </span>
+          </a>
+
+          <!-- Division 2: Digital Products -->
+          <a href="#digital-products-section" data-component-id="card-interactive" data-component-type="card" data-component-variant="interactive" class="h-full flex flex-col justify-between rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg hover:border-light-primary hover:shadow-md transition-all duration-state-change">
+            <div>
+              <div class="w-12 h-12 rounded-md bg-light-surface-container text-light-primary flex items-center justify-center mb-gutter-md">
+                <span class="material-symbols-outlined text-headline-md" aria-hidden="true">download</span>
+              </div>
+              <h3 data-design-text-token="title-lg" class="font-title text-title-lg text-light-on-surface mb-gutter-xs">Digital Products</h3>
+              <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant mb-gutter-md">
+                PDF documents, e-books, Notion &amp; design templates, educational courses, and video packs with a secure download library.
+              </p>
+            </div>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-primary inline-flex items-center gap-gutter-xs">
+              Instant secure delivery <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_forward</span>
+            </span>
+          </a>
+
+          <!-- Division 3: Subscription Products -->
+          <a href="#subscriptions-section" data-component-id="card-interactive" data-component-type="card" data-component-variant="interactive" class="h-full flex flex-col justify-between rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg hover:border-light-primary hover:shadow-md transition-all duration-state-change">
+            <div>
+              <div class="w-12 h-12 rounded-md bg-light-surface-container text-light-primary flex items-center justify-center mb-gutter-md">
+                <span class="material-symbols-outlined text-headline-md" aria-hidden="true">subscriptions</span>
+              </div>
+              <h3 data-design-text-token="title-lg" class="font-title text-title-lg text-light-on-surface mb-gutter-xs">Subscription Products</h3>
+              <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant mb-gutter-md">
+                Authorised plans for Canva Pro, CapCut Pro, Netflix, and productivity suites with clear activation and expiry tracking.
+              </p>
+            </div>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-primary inline-flex items-center gap-gutter-xs">
+              View authorised plans <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_forward</span>
+            </span>
+          </a>
+        </div>
+      </section>
+
+      <!-- Popular Categories -->
+      <section class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl pb-section">
+        <div class="flex items-center justify-between gap-gutter-md mb-gutter-lg">
+          <h2 class="font-headline text-headline-md text-light-on-surface">Popular Categories</h2>
+          <a href="#trending-products" class="font-label text-label-lg text-light-primary hover:underline">View all categories</a>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-gutter-md">
+          <button type="button" class="category-pill flex flex-col items-center gap-gutter-sm p-gutter-md rounded-md border border-light-outline-variant bg-light-surface-container-low hover:border-light-primary hover:bg-light-surface-container transition-colors duration-state-change cursor-pointer">
+            <span class="material-symbols-outlined text-headline-md text-light-primary" aria-hidden="true">devices</span>
+            <span class="font-label text-label-md text-light-on-surface text-center">Electronics</span>
+          </button>
+          <button type="button" class="category-pill flex flex-col items-center gap-gutter-sm p-gutter-md rounded-md border border-light-outline-variant bg-light-surface-container-low hover:border-light-primary hover:bg-light-surface-container transition-colors duration-state-change cursor-pointer">
+            <span class="material-symbols-outlined text-headline-md text-light-primary" aria-hidden="true">smartphone</span>
+            <span class="font-label text-label-md text-light-on-surface text-center">Phones</span>
+          </button>
+          <button type="button" class="category-pill flex flex-col items-center gap-gutter-sm p-gutter-md rounded-md border border-light-outline-variant bg-light-surface-container-low hover:border-light-primary hover:bg-light-surface-container transition-colors duration-state-change cursor-pointer">
+            <span class="material-symbols-outlined text-headline-md text-light-primary" aria-hidden="true">laptop_mac</span>
+            <span class="font-label text-label-md text-light-on-surface text-center">Computers</span>
+          </button>
+          <button type="button" class="category-pill flex flex-col items-center gap-gutter-sm p-gutter-md rounded-md border border-light-outline-variant bg-light-surface-container-low hover:border-light-primary hover:bg-light-surface-container transition-colors duration-state-change cursor-pointer">
+            <span class="material-symbols-outlined text-headline-md text-light-primary" aria-hidden="true">checkroom</span>
+            <span class="font-label text-label-md text-light-on-surface text-center">Fashion</span>
+          </button>
+          <button type="button" class="category-pill flex flex-col items-center gap-gutter-sm p-gutter-md rounded-md border border-light-outline-variant bg-light-surface-container-low hover:border-light-primary hover:bg-light-surface-container transition-colors duration-state-change cursor-pointer">
+            <span class="material-symbols-outlined text-headline-md text-light-primary" aria-hidden="true">watch</span>
+            <span class="font-label text-label-md text-light-on-surface text-center">Watches</span>
+          </button>
+          <button type="button" class="category-pill flex flex-col items-center gap-gutter-sm p-gutter-md rounded-md border border-light-outline-variant bg-light-surface-container-low hover:border-light-primary hover:bg-light-surface-container transition-colors duration-state-change cursor-pointer">
+            <span class="material-symbols-outlined text-headline-md text-light-primary" aria-hidden="true">coffee_maker</span>
+            <span class="font-label text-label-md text-light-on-surface text-center">Home &amp; Kitchen</span>
+          </button>
+          <button type="button" class="category-pill flex flex-col items-center gap-gutter-sm p-gutter-md rounded-md border border-light-outline-variant bg-light-surface-container-low hover:border-light-primary hover:bg-light-surface-container transition-colors duration-state-change cursor-pointer">
+            <span class="material-symbols-outlined text-headline-md text-light-primary" aria-hidden="true">menu_book</span>
+            <span class="font-label text-label-md text-light-on-surface text-center">E-Books &amp; Kits</span>
+          </button>
+          <button type="button" class="category-pill flex flex-col items-center gap-gutter-sm p-gutter-md rounded-md border border-light-outline-variant bg-light-surface-container-low hover:border-light-primary hover:bg-light-surface-container transition-colors duration-state-change cursor-pointer">
+            <span class="material-symbols-outlined text-headline-md text-light-primary" aria-hidden="true">bolt</span>
+            <span class="font-label text-label-md text-light-on-surface text-center">Subscriptions</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Trending & Best Sellers Product Grid -->
+      <section id="trending-products" class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl pb-section">
+        <div class="flex flex-wrap items-center justify-between gap-gutter-md mb-gutter-lg">
+          <div>
+            <h2 class="font-headline text-headline-md text-light-on-surface">Trending &amp; Best Sellers</h2>
+            <p class="font-body text-body-md text-light-on-surface-variant">Top-rated physical, digital, and subscription picks across all 5 active markets</p>
+          </div>
+          <div class="flex items-center gap-gutter-sm">
+            <span class="font-label text-label-md text-light-on-surface-variant">Showing:</span>
+            <span id="active-division-label" class="font-label text-label-md text-light-primary bg-light-surface-container px-3 py-1 rounded-full">All Marketplace</span>
+          </div>
+        </div>
+
+        <div id="product-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-gutter-lg items-stretch">
+
+          <!-- Product Card 1: Physical Headphones -->
+          <article data-division="physical" data-component-id="card-action" data-component-type="card" data-component-variant="action" class="product-card h-full flex flex-col justify-between rounded-md border border-light-outline-variant bg-light-surface p-gutter-md hover:shadow-md transition-shadow duration-state-change">
+            <div>
+              <div class="relative w-full aspect-square rounded bg-light-surface-container-low mb-gutter-md overflow-hidden">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrCkGRbvPS_k8psfaNUOOOp7MLPyxb_7Z3gkDs3xJ6ua7vL2r_CKE6v5DIWwspwBEmIRcq9H6eIgWYgriJv3Zh9t_1mQ3ieK1g65URdttNmbsK4NYWJerAAkM5MS0iF36nrQU9djg1lt2THWT-jLdnacn3XnW9znzWe67cl3bY4B1ZZjjQhlghmB3YJKRVMIo7dauOsTeFzJGXCi6xda_entM46lPyq_cjgzGPtV62cv6cvr08HdIDa5" alt="Studio Wireless ANC Headphones" class="w-full h-full object-cover" data-stitch-original-src="088b007a938a6492===../../images/prod_headphones.jpg">
+                <span class="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-light-surface text-light-on-surface font-label text-label-sm border border-light-outline-variant">Best Seller</span>
+                <button type="button" aria-label="Save Studio Wireless ANC Headphones to wishlist" class="wishlist-toggle absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-light-surface border border-light-outline-variant flex items-center justify-center text-light-on-surface-variant hover:text-light-primary cursor-pointer">
+                  <span class="material-symbols-outlined text-title-md" aria-hidden="true">favorite</span>
+                </button>
+              </div>
+              <header class="mb-gutter-xs">
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Electronics • Physical</p>
+                <h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Studio Wireless ANC Headphones</h3>
+              </header>
+              <div class="flex items-center gap-1 mb-gutter-sm">
+                <span class="material-symbols-outlined text-body-md text-warning" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">star</span>
+                <span class="font-label text-label-md text-light-on-surface tabular-nums">4.9</span>
+                <span class="font-body text-body-sm text-light-on-surface-variant tabular-nums">(412 verified)</span>
+              </div>
+              <div class="flex items-baseline justify-between mb-gutter-md">
+                <span data-design-text-token="title-lg" class="price-display font-title text-title-lg text-light-on-surface tabular-nums" data-usd="189.00">$189.00</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-success">In Stock</span>
+              </div>
+            </div>
+            <footer class="pt-gutter-sm border-t border-light-outline-variant">
+              <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="add-to-cart-btn w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Add to Cart</span>
+              </button>
+            </footer>
+          </article>
+
+          <!-- Product Card 2: Physical Laptop -->
+          <article data-division="physical" data-component-id="card-action" data-component-type="card" data-component-variant="action" class="product-card h-full flex flex-col justify-between rounded-md border border-light-outline-variant bg-light-surface p-gutter-md hover:shadow-md transition-shadow duration-state-change">
+            <div>
+              <div class="relative w-full aspect-square rounded bg-light-surface-container-low mb-gutter-md overflow-hidden">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrCo4vstRd4sVeGEGBZID7Dd5peqdPQ33Zf2QPs185qGNlRSnoThBlob0R31AC_7-XaK6aymtXgAJwxulMIx8fLWJwj0LXGWNw259XW0BGC0Fb_HBvCHu8kGZhQPWyxEZAbPjKvn9ULQOqo71TdV-JmaEho2u0cH5I1n9Ari5LQkNeZP_1HP5u-lxYc6j76vVgxKL58vZi3ndC8u0nvOqEspP521Lhdnx15NuU7eDTqy69Ohnw" alt="AeroBook Pro 14-inch Ultrabook" class="w-full h-full object-cover" data-stitch-original-src="f328a2eec5a8f58e===../../images/prod_laptop.jpg">
+                <span class="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-light-surface-container text-light-primary font-label text-label-sm">Trending</span>
+                <button type="button" aria-label="Save AeroBook Pro 14-inch Ultrabook to wishlist" class="wishlist-toggle absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-light-surface border border-light-outline-variant flex items-center justify-center text-light-on-surface-variant hover:text-light-primary cursor-pointer">
+                  <span class="material-symbols-outlined text-title-md" aria-hidden="true">favorite</span>
+                </button>
+              </div>
+              <header class="mb-gutter-xs">
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Computers • Physical</p>
+                <h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">AeroBook Pro 14&#34; Ultrabook</h3>
+              </header>
+              <div class="flex items-center gap-1 mb-gutter-sm">
+                <span class="material-symbols-outlined text-body-md text-warning" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">star</span>
+                <span class="font-label text-label-md text-light-on-surface tabular-nums">4.8</span>
+                <span class="font-body text-body-sm text-light-on-surface-variant tabular-nums">(196 verified)</span>
+              </div>
+              <div class="flex items-baseline justify-between mb-gutter-md">
+                <span data-design-text-token="title-lg" class="price-display font-title text-title-lg text-light-on-surface tabular-nums" data-usd="949.00">$949.00</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-success">Ships 2–4 days</span>
+              </div>
+            </div>
+            <footer class="pt-gutter-sm border-t border-light-outline-variant">
+              <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="add-to-cart-btn w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Add to Cart</span>
+              </button>
+            </footer>
+          </article>
+
+          <!-- Product Card 3: Physical Watch -->
+          <article data-division="physical" data-component-id="card-action" data-component-type="card" data-component-variant="action" class="product-card h-full flex flex-col justify-between rounded-md border border-light-outline-variant bg-light-surface p-gutter-md hover:shadow-md transition-shadow duration-state-change">
+            <div>
+              <div class="relative w-full aspect-square rounded bg-light-surface-container-low mb-gutter-md overflow-hidden">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrBAdPQR0n7VbID4C1vrK6NxXXnnzUtFMgs0IA-w5DsUUIqM-U6ZKUIDE9_bCAZKGjZEMEa3-chnFoSQMonSS3HrIB2LkzkXqWnw1RUKbiD5wTHXT4l8m0qmeQOt7LIOyCX8gSEbvszQhPv-WmnWpjsN9tLn2350ySPLP0brMNrp2X6uyKuD51-o1UeuPPTis7X4v4tEC31m4XKISLOGOCG353Fs-jwZW98c1maXVnzDHFcjDw" alt="Chrono Steel Minimalist Watch" class="w-full h-full object-cover" data-stitch-original-src="cc7450abb79e4b86===../../images/prod_watch.jpg">
+                <button type="button" aria-label="Save Chrono Steel Minimalist Watch to wishlist" class="wishlist-toggle absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-light-surface border border-light-outline-variant flex items-center justify-center text-light-on-surface-variant hover:text-light-primary cursor-pointer">
+                  <span class="material-symbols-outlined text-title-md" aria-hidden="true">favorite</span>
+                </button>
+              </div>
+              <header class="mb-gutter-xs">
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Watches • Physical</p>
+                <h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Chrono Steel Minimalist Watch</h3>
+              </header>
+              <div class="flex items-center gap-1 mb-gutter-sm">
+                <span class="material-symbols-outlined text-body-md text-warning" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">star</span>
+                <span class="font-label text-label-md text-light-on-surface tabular-nums">4.7</span>
+                <span class="font-body text-body-sm text-light-on-surface-variant tabular-nums">(89 verified)</span>
+              </div>
+              <div class="flex items-baseline justify-between mb-gutter-md">
+                <span data-design-text-token="title-lg" class="price-display font-title text-title-lg text-light-on-surface tabular-nums" data-usd="145.00">$145.00</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-success">In Stock</span>
+              </div>
+            </div>
+            <footer class="pt-gutter-sm border-t border-light-outline-variant">
+              <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="add-to-cart-btn w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Add to Cart</span>
+              </button>
+            </footer>
+          </article>
+
+          <!-- Product Card 4: Physical Sneakers -->
+          <article data-division="physical" data-component-id="card-action" data-component-type="card" data-component-variant="action" class="product-card h-full flex flex-col justify-between rounded-md border border-light-outline-variant bg-light-surface p-gutter-md hover:shadow-md transition-shadow duration-state-change">
+            <div>
+              <div class="relative w-full aspect-square rounded bg-light-surface-container-low mb-gutter-md overflow-hidden">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrDqEwv0GbeJk2ySxkWATJ9zZeeHhsvPwDUT-wMUYGHAtaSZhfrAJRdB2PdhB9lUxk9z3UPVB9obic4tdysDg1TAmV_EY1_U3frwSKP-vjtOoz0RO38UH7EZFWiq_w30SYtXAu6RI8anGKke1dgf1xP4QUfBTwJ31945aLCrFlNa4ymkLHMktiiqvOfGntKsf_bwuv4RUG5a6lRYsXlTP23mTuS0EMTV-MI9qWagHbViCDX2k4RDxQ" alt="Velocity Knit Running Sneakers" class="w-full h-full object-cover" data-stitch-original-src="1f7b0e68800190cd===../../images/prod_sneakers.jpg">
+                <span class="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-sm">Save 15%</span>
+                <button type="button" aria-label="Save Velocity Knit Running Sneakers to wishlist" class="wishlist-toggle absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-light-surface border border-light-outline-variant flex items-center justify-center text-light-on-surface-variant hover:text-light-primary cursor-pointer">
+                  <span class="material-symbols-outlined text-title-md" aria-hidden="true">favorite</span>
+                </button>
+              </div>
+              <header class="mb-gutter-xs">
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Shoes • Physical</p>
+                <h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Velocity Knit Running Sneakers</h3>
+              </header>
+              <div class="flex items-center gap-1 mb-gutter-sm">
+                <span class="material-symbols-outlined text-body-md text-warning" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">star</span>
+                <span class="font-label text-label-md text-light-on-surface tabular-nums">4.8</span>
+                <span class="font-body text-body-sm text-light-on-surface-variant tabular-nums">(328 verified)</span>
+              </div>
+              <div class="flex items-baseline justify-between mb-gutter-md">
+                <span data-design-text-token="title-lg" class="price-display font-title text-title-lg text-light-on-surface tabular-nums" data-usd="118.00">$118.00</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-success">In Stock</span>
+              </div>
+            </div>
+            <footer class="pt-gutter-sm border-t border-light-outline-variant">
+              <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="add-to-cart-btn w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Add to Cart</span>
+              </button>
+            </footer>
+          </article>
+
+          <!-- Product Card 5: Digital Product Kit -->
+          <article data-division="digital" data-component-id="card-action" data-component-type="card" data-component-variant="action" class="product-card h-full flex flex-col justify-between rounded-md border border-light-outline-variant bg-light-surface p-gutter-md hover:shadow-md transition-shadow duration-state-change">
+            <div>
+              <div class="relative w-full aspect-square rounded bg-light-surface-container-low mb-gutter-md overflow-hidden">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrCGvqvssP2fTNBuaBk-dSkm9qtZ3swozZzAtB87gZiGNetVcXeFkwZMVj8PpvEWdWSuqf2Xajxq9vuGUTyapO0gPoMrDc9XXKC0gam_sZ7dlrDCmE9IoKM4Sq1U_BEexixnDvxwFC8cbNJ-UPuyVRYnhWCSMBxs0R9QenTIN_L4jYaLObAZm_ijq11tgF9Wd4QFASl6NVPNz0MkzBarRD76X6NzakyxBupM8rO4fxLTWS-Is9yBnr5muPM" alt="Global Commerce Financial &amp; Notion Template Kit" class="w-full h-full object-cover" data-stitch-original-src="ed4b0063170d975b===../../images/prod_digital_kit.jpg">
+                <span class="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-light-surface-container text-light-primary font-label text-label-sm">Instant Download</span>
+                <button type="button" aria-label="Save Global Commerce Template Kit to wishlist" class="wishlist-toggle absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-light-surface border border-light-outline-variant flex items-center justify-center text-light-on-surface-variant hover:text-light-primary cursor-pointer">
+                  <span class="material-symbols-outlined text-title-md" aria-hidden="true">favorite</span>
+                </button>
+              </div>
+              <header class="mb-gutter-xs">
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Templates &amp; PDF • Digital</p>
+                <h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Business &amp; Finance Notion Kit</h3>
+              </header>
+              <div class="flex items-center gap-1 mb-gutter-sm">
+                <span class="material-symbols-outlined text-body-md text-warning" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">star</span>
+                <span class="font-label text-label-md text-light-on-surface tabular-nums">4.9</span>
+                <span class="font-body text-body-sm text-light-on-surface-variant tabular-nums">(540 verified)</span>
+              </div>
+              <div class="flex items-baseline justify-between mb-gutter-md">
+                <span data-design-text-token="title-lg" class="price-display font-title text-title-lg text-light-on-surface tabular-nums" data-usd="29.00">$29.00</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-primary">PDF + ZIP</span>
+              </div>
+            </div>
+            <footer class="pt-gutter-sm border-t border-light-outline-variant">
+              <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="add-to-cart-btn w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Add to Cart</span>
+              </button>
+            </footer>
+          </article>
+
+          <!-- Product Card 6: Home & Kitchen Espresso -->
+          <article data-division="physical" data-component-id="card-action" data-component-type="card" data-component-variant="action" class="product-card h-full flex flex-col justify-between rounded-md border border-light-outline-variant bg-light-surface p-gutter-md hover:shadow-md transition-shadow duration-state-change">
+            <div>
+              <div class="relative w-full aspect-square rounded bg-light-surface-container-low mb-gutter-md overflow-hidden">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrC4zykREZvQTeJ-wrHjQ8JXPWJaePedGIWiCvvcWRrY_1U5rG5nsRCnspPH1hRt_CzX5pO-UBqggKsr2srevFbN22vefTL8MkfUFaaqfmaO4O7u7t2WRp6pf0ucID4QeQa0c1Pgl08yTfyR_JMPrOfbzXu9l0W04lcaYz5PHbjEBfb_nBr6rzHtUXX0YqiBttbVNMljhccrg5joijEr2qdZBjbwIDvfYnEJfJ-TM6Br4sSQRTPZZg" alt="Barista Compact Steel Espresso Machine" class="w-full h-full object-cover" data-stitch-original-src="c7266cdc814c6250===../../images/prod_espresso.jpg">
+                <button type="button" aria-label="Save Barista Compact Steel Espresso Machine to wishlist" class="wishlist-toggle absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-light-surface border border-light-outline-variant flex items-center justify-center text-light-on-surface-variant hover:text-light-primary cursor-pointer">
+                  <span class="material-symbols-outlined text-title-md" aria-hidden="true">favorite</span>
+                </button>
+              </div>
+              <header class="mb-gutter-xs">
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Appliances • Physical</p>
+                <h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Barista Compact Espresso Maker</h3>
+              </header>
+              <div class="flex items-center gap-1 mb-gutter-sm">
+                <span class="material-symbols-outlined text-body-md text-warning" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">star</span>
+                <span class="font-label text-label-md text-light-on-surface tabular-nums">4.8</span>
+                <span class="font-body text-body-sm text-light-on-surface-variant tabular-nums">(214 verified)</span>
+              </div>
+              <div class="flex items-baseline justify-between mb-gutter-md">
+                <span data-design-text-token="title-lg" class="price-display font-title text-title-lg text-light-on-surface tabular-nums" data-usd="265.00">$265.00</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-success">In Stock</span>
+              </div>
+            </div>
+            <footer class="pt-gutter-sm border-t border-light-outline-variant">
+              <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="add-to-cart-btn w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Add to Cart</span>
+              </button>
+            </footer>
+          </article>
+
+          <!-- Product Card 7: Bags & Fashion -->
+          <article data-division="physical" data-component-id="card-action" data-component-type="card" data-component-variant="action" class="product-card h-full flex flex-col justify-between rounded-md border border-light-outline-variant bg-light-surface p-gutter-md hover:shadow-md transition-shadow duration-state-change">
+            <div>
+              <div class="relative w-full aspect-square rounded bg-light-surface-container-low mb-gutter-md overflow-hidden">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrBaQs5x7lRWkg4yMGEHWAJLpNYt6KJ6z7WWyO-nZJFdEvkj115RbyJaL8oOVixNyiUtQPJjWj1n3P2dOiSsWpkmoCu14hYraTu-DySJFXcIX91gWRcYLcLeo2smf9rueW74CEKIkIWXFilqxqZ3kDUlMUnEsEAxoSZ7ZeNTWmkG_VWgHIUhsYAr_s2zcWDRpNJx0oVZS0S-Cckoj6Ea9Le4h9tVAeSFnWu_vpdNKIRn2y5-5Oq3mw" alt="Structured Leather Everyday Tote Bag" class="w-full h-full object-cover" data-stitch-original-src="2b722b086a735944===../../images/prod_tote_bag.jpg">
+                <button type="button" aria-label="Save Structured Leather Everyday Tote Bag to wishlist" class="wishlist-toggle absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-light-surface border border-light-outline-variant flex items-center justify-center text-light-on-surface-variant hover:text-light-primary cursor-pointer">
+                  <span class="material-symbols-outlined text-title-md" aria-hidden="true">favorite</span>
+                </button>
+              </div>
+              <header class="mb-gutter-xs">
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Bags • Physical</p>
+                <h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Structured Leather Work Tote</h3>
+              </header>
+              <div class="flex items-center gap-1 mb-gutter-sm">
+                <span class="material-symbols-outlined text-body-md text-warning" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">star</span>
+                <span class="font-label text-label-md text-light-on-surface tabular-nums">4.9</span>
+                <span class="font-body text-body-sm text-light-on-surface-variant tabular-nums">(178 verified)</span>
+              </div>
+              <div class="flex items-baseline justify-between mb-gutter-md">
+                <span data-design-text-token="title-lg" class="price-display font-title text-title-lg text-light-on-surface tabular-nums" data-usd="135.00">$135.00</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-success">In Stock</span>
+              </div>
+            </div>
+            <footer class="pt-gutter-sm border-t border-light-outline-variant">
+              <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="add-to-cart-btn w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Add to Cart</span>
+              </button>
+            </footer>
+          </article>
+
+          <!-- Product Card 8: Subscription Spotlight Card -->
+          <article data-division="subscription" data-component-id="card-action" data-component-type="card" data-component-variant="action" class="product-card h-full flex flex-col justify-between rounded-md border border-light-outline-variant bg-light-surface p-gutter-md hover:shadow-md transition-shadow duration-state-change">
+            <div>
+              <div class="relative w-full aspect-square rounded bg-light-surface-container mb-gutter-md flex flex-col items-center justify-center p-gutter-lg text-center">
+                <span class="material-symbols-outlined text-display-lg text-light-primary mb-gutter-sm" aria-hidden="true">design_services</span>
+                <span class="font-headline text-title-lg text-light-on-surface">Canva Pro</span>
+                <span class="font-body text-body-sm text-light-on-surface-variant">12-Month Authorised Plan</span>
+                <span class="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Instant Activation</span>
+              </div>
+              <header class="mb-gutter-xs">
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Authorised • Subscription</p>
+                <h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Canva Pro Annual Seat</h3>
+              </header>
+              <div class="flex items-center gap-1 mb-gutter-sm">
+                <span class="material-symbols-outlined text-body-md text-warning" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">star</span>
+                <span class="font-label text-label-md text-light-on-surface tabular-nums">5.0</span>
+                <span class="font-body text-body-sm text-light-on-surface-variant tabular-nums">(890 verified)</span>
+              </div>
+              <div class="flex items-baseline justify-between mb-gutter-md">
+                <span data-design-text-token="title-lg" class="price-display font-title text-title-lg text-light-on-surface tabular-nums" data-usd="54.00">$54.00</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-primary">365 Days</span>
+              </div>
+            </div>
+            <footer class="pt-gutter-sm border-t border-light-outline-variant">
+              <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="add-to-cart-btn w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg">Subscribe Now</span>
+              </button>
+            </footer>
+          </article>
+
+        </div>
+      </section>
+
+      <!-- Special Offers Banner -->
+      <section id="special-offers" class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl pb-section">
+        <div class="rounded-lg bg-light-primary text-light-on-primary p-gutter-lg lg:p-gutter-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-gutter-lg">
+          <div class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-md text-light-on-primary-container uppercase tracking-wider">Limited-Time Marketplace Offer</span>
+            <h2 class="font-headline text-headline-md text-light-on-primary">Save 15% on your first Digital &amp; Physical bundle</h2>
+            <p class="font-body text-body-md text-light-on-primary-container">Apply code at checkout across Nigeria, UK, US, Canada, and Ghana.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-gutter-md shrink-0">
+            <div class="px-gutter-md py-2.5 rounded border border-light-on-primary bg-light-primary-container font-mono text-mono-sm text-light-on-primary tracking-wider">
+              OGS15
+            </div>
+            <button type="button" id="copy-coupon-btn" class="px-gutter-lg py-2.5 rounded bg-light-surface text-light-primary font-label text-label-lg hover:bg-light-surface-container transition-colors duration-state-change cursor-pointer">
+              Copy Code
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Authorised Subscriptions Section -->
+      <section id="subscriptions-section" class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl pb-section">
+        <div class="flex flex-wrap items-end justify-between gap-gutter-md mb-gutter-lg">
+          <div>
+            <h2 class="font-headline text-headline-md text-light-on-surface">Authorised Digital Subscriptions</h2>
+            <p class="font-body text-body-md text-light-on-surface-variant">Transparent duration, activation details, and expiry tracking inside your OGS Market account</p>
+          </div>
+          <a href="#account" class="font-label text-label-lg text-light-primary hover:underline">Manage Subscriptions</a>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-lg items-stretch">
+          <!-- Canva Pro -->
+          <article class="h-full flex flex-col justify-between rounded-md border border-light-outline-variant bg-light-surface-container-low p-gutter-lg">
+            <div>
+              <div class="flex items-center justify-between gap-gutter-sm mb-gutter-md">
+                <span class="font-title text-title-lg text-light-on-surface">Canva Pro</span>
+                <span class="px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Active • Authorised</span>
+              </div>
+              <p class="font-body text-body-md text-light-on-surface-variant mb-gutter-md">Full brand kits, background remover, and 100M+ stock assets activated on your email.</p>
+              <dl class="space-y-2 border-t border-light-outline-variant pt-gutter-md mb-gutter-lg font-body text-body-sm">
+                <div class="flex justify-between">
+                  <dt class="text-light-on-surface-variant">Duration</dt>
+                  <dd class="font-semibold text-light-on-surface">12 Months</dd>
+                </div>
+                <div class="flex justify-between">
+                  <dt class="text-light-on-surface-variant">Activation</dt>
+                  <dd class="font-semibold text-light-on-surface">Email Invite (15 mins)</dd>
+                </div>
+                <div class="flex justify-between">
+                  <dt class="text-light-on-surface-variant">Expiry Preview</dt>
+                  <dd class="font-mono text-mono-sm text-light-on-surface">17 Dec 2027</dd>
+                </div>
+              </dl>
+            </div>
+            <div class="flex items-center justify-between gap-gutter-md pt-gutter-sm border-t border-light-outline-variant">
+              <span class="price-display font-headline text-headline-sm text-light-on-surface tabular-nums" data-usd="54.00">$54.00</span>
+              <button type="button" class="add-to-cart-btn px-gutter-md py-2 rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+                Subscribe
+              </button>
+            </div>
+          </article>
+
+          <!-- CapCut Pro -->
+          <article class="h-full flex flex-col justify-between rounded-md border border-light-outline-variant bg-light-surface-container-low p-gutter-lg">
+            <div>
+              <div class="flex items-center justify-between gap-gutter-sm mb-gutter-md">
+                <span class="font-title text-title-lg text-light-on-surface">CapCut Pro</span>
+                <span class="px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Active • Authorised</span>
+              </div>
+              <p class="font-body text-body-md text-light-on-surface-variant mb-gutter-md">4K export, AI auto-captions, cloud workspace, and pro transitions for creators.</p>
+              <dl class="space-y-2 border-t border-light-outline-variant pt-gutter-md mb-gutter-lg font-body text-body-sm">
+                <div class="flex justify-between">
+                  <dt class="text-light-on-surface-variant">Duration</dt>
+                  <dd class="font-semibold text-light-on-surface">6 Months</dd>
+                </div>
+                <div class="flex justify-between">
+                  <dt class="text-light-on-surface-variant">Activation</dt>
+                  <dd class="font-semibold text-light-on-surface">Instant License Key</dd>
+                </div>
+                <div class="flex justify-between">
+                  <dt class="text-light-on-surface-variant">Expiry Preview</dt>
+                  <dd class="font-mono text-mono-sm text-light-on-surface">17 Jun 2027</dd>
+                </div>
+              </dl>
+            </div>
+            <div class="flex items-center justify-between gap-gutter-md pt-gutter-sm border-t border-light-outline-variant">
+              <span class="price-display font-headline text-headline-sm text-light-on-surface tabular-nums" data-usd="38.00">$38.00</span>
+              <button type="button" class="add-to-cart-btn px-gutter-md py-2 rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+                Subscribe
+              </button>
+            </div>
+          </article>
+
+          <!-- Netflix -->
+          <article class="h-full flex flex-col justify-between rounded-md border border-light-outline-variant bg-light-surface-container-low p-gutter-lg">
+            <div>
+              <div class="flex items-center justify-between gap-gutter-sm mb-gutter-md">
+                <span class="font-title text-title-lg text-light-on-surface">Netflix Premium 4K</span>
+                <span class="px-2.5 py-0.5 rounded-full bg-light-surface-container text-light-primary font-label text-label-sm">Renewable</span>
+              </div>
+              <p class="font-body text-body-md text-light-on-surface-variant mb-gutter-md">Ultra HD streaming voucher with automated renewal reminders before expiry.</p>
+              <dl class="space-y-2 border-t border-light-outline-variant pt-gutter-md mb-gutter-lg font-body text-body-sm">
+                <div class="flex justify-between">
+                  <dt class="text-light-on-surface-variant">Duration</dt>
+                  <dd class="font-semibold text-light-on-surface">1 Month (Renewable)</dd>
+                </div>
+                <div class="flex justify-between">
+                  <dt class="text-light-on-surface-variant">Activation</dt>
+                  <dd class="font-semibold text-light-on-surface">Authorised Voucher</dd>
+                </div>
+                <div class="flex justify-between">
+                  <dt class="text-light-on-surface-variant">Expiry Preview</dt>
+                  <dd class="font-mono text-mono-sm text-light-on-surface">17 Jan 2027</dd>
+                </div>
+              </dl>
+            </div>
+            <div class="flex items-center justify-between gap-gutter-md pt-gutter-sm border-t border-light-outline-variant">
+              <span class="price-display font-headline text-headline-sm text-light-on-surface tabular-nums" data-usd="19.50">$19.50</span>
+              <button type="button" class="add-to-cart-btn px-gutter-md py-2 rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+                Subscribe
+              </button>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- Digital Products Library Highlight & Recently Viewed -->
+      <section id="digital-products-section" class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl pb-section">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg">
+          <!-- Digital Products Showcase -->
+          <div class="lg:col-span-7 rounded-lg border border-light-outline-variant bg-light-surface-container-low p-gutter-lg flex flex-col justify-between gap-gutter-md">
+            <div>
+              <span class="font-label text-label-md text-light-primary">Digital Delivery Library</span>
+              <h2 class="font-headline text-headline-md text-light-on-surface mt-1 mb-gutter-xs">E-books, Templates &amp; Educational Materials</h2>
+              <p class="font-body text-body-md text-light-on-surface-variant max-w-prose">
+                Every digital purchase is stored permanently in your OGS Market Customer Library with secure, time-stamped download links and version updates.
+              </p>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md">
+              <div class="rounded bg-light-surface p-gutter-md border border-light-outline-variant">
+                <p class="font-title text-title-md text-light-on-surface">E-Commerce Playbook</p>
+                <p class="font-body text-body-sm text-light-on-surface-variant mb-2">PDF • 184 Pages</p>
+                <span class="price-display font-label text-label-lg text-light-primary tabular-nums" data-usd="18.00">$18.00</span>
+              </div>
+              <div class="rounded bg-light-surface p-gutter-md border border-light-outline-variant">
+                <p class="font-title text-title-md text-light-on-surface">Figma SaaS UI Kit</p>
+                <p class="font-body text-body-sm text-light-on-surface-variant mb-2">Design File • ZIP</p>
+                <span class="price-display font-label text-label-lg text-light-primary tabular-nums" data-usd="42.00">$42.00</span>
+              </div>
+              <div class="rounded bg-light-surface p-gutter-md border border-light-outline-variant">
+                <p class="font-title text-title-md text-light-on-surface">Video Editing LUTs</p>
+                <p class="font-body text-body-sm text-light-on-surface-variant mb-2">4K Video Pack</p>
+                <span class="price-display font-label text-label-lg text-light-primary tabular-nums" data-usd="24.00">$24.00</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Recently Viewed Shelf -->
+          <div class="lg:col-span-5 rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg flex flex-col justify-between gap-gutter-md">
+            <div class="flex items-center justify-between">
+              <h2 class="font-headline text-headline-sm text-light-on-surface">Recently Viewed</h2>
+              <span class="font-label text-label-sm text-light-on-surface-variant">Synced to session</span>
+            </div>
+            <div class="divide-y divide-light-outline-variant">
+              <div class="py-3 flex items-center justify-between gap-gutter-md">
+                <div class="flex items-center gap-gutter-sm">
+                  <img src="https://lh3.googleusercontent.com/aida/ALJJyrCkGRbvPS_k8psfaNUOOOp7MLPyxb_7Z3gkDs3xJ6ua7vL2r_CKE6v5DIWwspwBEmIRcq9H6eIgWYgriJv3Zh9t_1mQ3ieK1g65URdttNmbsK4NYWJerAAkM5MS0iF36nrQU9djg1lt2THWT-jLdnacn3XnW9znzWe67cl3bY4B1ZZjjQhlghmB3YJKRVMIo7dauOsTeFzJGXCi6xda_entM46lPyq_cjgzGPtV62cv6cvr08HdIDa5" alt="Studio Wireless ANC Headphones" class="w-12 h-12 rounded object-cover border border-light-outline-variant" data-stitch-original-src="088b007a938a6492===../../images/prod_headphones.jpg">
+                  <div>
+                    <p class="font-label text-label-lg text-light-on-surface">Studio Wireless ANC</p>
+                    <p class="font-body text-body-sm text-light-on-surface-variant">Physical • Electronics</p>
+                  </div>
+                </div>
+                <span class="price-display font-label text-label-lg text-light-on-surface tabular-nums" data-usd="189.00">$189.00</span>
+              </div>
+              <div class="py-3 flex items-center justify-between gap-gutter-md">
+                <div class="flex items-center gap-gutter-sm">
+                  <img src="https://lh3.googleusercontent.com/aida/ALJJyrBAdPQR0n7VbID4C1vrK6NxXXnnzUtFMgs0IA-w5DsUUIqM-U6ZKUIDE9_bCAZKGjZEMEa3-chnFoSQMonSS3HrIB2LkzkXqWnw1RUKbiD5wTHXT4l8m0qmeQOt7LIOyCX8gSEbvszQhPv-WmnWpjsN9tLn2350ySPLP0brMNrp2X6uyKuD51-o1UeuPPTis7X4v4tEC31m4XKISLOGOCG353Fs-jwZW98c1maXVnzDHFcjDw" alt="Chrono Steel Minimalist Watch" class="w-12 h-12 rounded object-cover border border-light-outline-variant" data-stitch-original-src="cc7450abb79e4b86===../../images/prod_watch.jpg">
+                  <div>
+                    <p class="font-label text-label-lg text-light-on-surface">Chrono Steel Watch</p>
+                    <p class="font-body text-body-sm text-light-on-surface-variant">Physical • Watches</p>
+                  </div>
+                </div>
+                <span class="price-display font-label text-label-lg text-light-on-surface tabular-nums" data-usd="145.00">$145.00</span>
+              </div>
+              <div class="py-3 flex items-center justify-between gap-gutter-md">
+                <div class="flex items-center gap-gutter-sm">
+                  <img src="https://lh3.googleusercontent.com/aida/ALJJyrCGvqvssP2fTNBuaBk-dSkm9qtZ3swozZzAtB87gZiGNetVcXeFkwZMVj8PpvEWdWSuqf2Xajxq9vuGUTyapO0gPoMrDc9XXKC0gam_sZ7dlrDCmE9IoKM4Sq1U_BEexixnDvxwFC8cbNJ-UPuyVRYnhWCSMBxs0R9QenTIN_L4jYaLObAZm_ijq11tgF9Wd4QFASl6NVPNz0MkzBarRD76X6NzakyxBupM8rO4fxLTWS-Is9yBnr5muPM" alt="Business Notion Kit" class="w-12 h-12 rounded object-cover border border-light-outline-variant" data-stitch-original-src="ed4b0063170d975b===../../images/prod_digital_kit.jpg">
+                  <div>
+                    <p class="font-label text-label-lg text-light-on-surface">Business Notion Kit</p>
+                    <p class="font-body text-body-sm text-light-on-surface-variant">Digital • Instant</p>
+                  </div>
+                </div>
+                <span class="price-display font-label text-label-lg text-light-on-surface tabular-nums" data-usd="29.00">$29.00</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Customer Trust Section -->
+      <section class="bg-light-surface-container-low border-y border-light-outline-variant py-gutter-xl">
+        <div class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-gutter-lg">
+            <div class="flex items-start gap-gutter-md">
+              <div class="w-10 h-10 rounded-full bg-light-surface-container text-light-primary flex items-center justify-center shrink-0">
+                <span class="material-symbols-outlined text-title-lg" aria-hidden="true">verified_user</span>
+              </div>
+              <div>
+                <h3 class="font-title text-title-md text-light-on-surface">Verified Checkout</h3>
+                <p class="font-body text-body-sm text-light-on-surface-variant">Encrypted payment processing with transparent currency conversion.</p>
+              </div>
+            </div>
+            <div class="flex items-start gap-gutter-md">
+              <div class="w-10 h-10 rounded-full bg-light-surface-container text-light-primary flex items-center justify-center shrink-0">
+                <span class="material-symbols-outlined text-title-lg" aria-hidden="true">local_shipping</span>
+              </div>
+              <div>
+                <h3 class="font-title text-title-md text-light-on-surface">International Delivery</h3>
+                <p class="font-body text-body-sm text-light-on-surface-variant text-balance">Tracked shipping across Nigeria, UK, US, Canada, and Ghana.</p>
+              </div>
+            </div>
+            <div class="flex items-start gap-gutter-md">
+              <div class="w-10 h-10 rounded-full bg-light-surface-container text-light-primary flex items-center justify-center shrink-0">
+                <span class="material-symbols-outlined text-title-lg" aria-hidden="true">reviews</span>
+              </div>
+              <div>
+                <h3 class="font-title text-title-md text-light-on-surface">Verified Reviews</h3>
+                <p class="font-body text-body-sm text-light-on-surface-variant text-balance">Every product rating comes from confirmed OGS Market buyers.</p>
+              </div>
+            </div>
+            <div class="flex items-start gap-gutter-md">
+              <div class="w-10 h-10 rounded-full bg-light-surface-container text-light-primary flex items-center justify-center shrink-0">
+                <span class="material-symbols-outlined text-title-lg" aria-hidden="true">support_agent</span>
+              </div>
+              <div>
+                <h3 class="font-title text-title-md text-light-on-surface">Live &amp; WhatsApp Support</h3>
+                <p class="font-body text-body-sm text-light-on-surface-variant text-balance">Fast ticket resolution, clear refund approvals, and live chat.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Newsletter Subscription -->
+      <section class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl py-section">
+        <div class="rounded-lg border border-light-outline-variant bg-light-surface-container-low p-gutter-lg lg:p-gutter-xl flex flex-col lg:flex-row items-start lg:items-center justify-between gap-gutter-lg">
+          <div>
+            <h2 class="font-headline text-headline-sm text-light-on-surface mb-1">Get OGS Market Restock &amp; Offer Alerts</h2>
+            <p class="font-body text-body-md text-light-on-surface-variant">Weekly drops across physical products, digital kits, and authorised subscription deals.</p>
+          </div>
+          <form id="newsletter-form" class="w-full lg:w-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-gutter-sm">
+            <label for="newsletter-email" class="sr-only">Email address</label>
+            <input id="newsletter-email" type="email" required placeholder="Enter your email address" class="w-full sm:w-72 rounded border border-light-outline-variant bg-light-surface px-gutter-md py-2.5 font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-0">
+            <button type="submit" class="px-gutter-lg py-2.5 rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer shrink-0">
+              Subscribe
+            </button>
+          </form>
+        </div>
+        <p id="newsletter-feedback" hidden class="mt-2 font-body text-body-sm text-success">
+          Subscribed to OGS Market updates.
+        </p>
+      </section>
+
+    </main>
+
+    <!-- Professional Footer -->
+    <footer class="border-t border-light-outline-variant bg-light-surface-container-low">
+      <div class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl py-gutter-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-gutter-xl">
+        <div>
+          <div class="flex items-center gap-gutter-sm mb-gutter-md">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrAQszaW_lVUBDXJ1jKvp9fzoX4CRwHULN9mcsceRobguygomUdv0cKao5OrEiiuqZ9NezBBw3XnFkF_yE2It6Qe11lYXk6gnAn3RXhm62M-qm0zFomKQjJx3wb3TURGGzu04xcuogiGDcv7RgtzoSpjVgTYQScdZPrsX8iasC9BpTJv8bOsyCrrbdntne49zCUdBqFkP5vO2XmU5-SuheQQ-Kc2Rlk_4V96zzMpguY2TNkEtz_S5savQhQ" alt="OGS Market logo" class="w-8 h-8 rounded object-cover border border-light-outline-variant" data-stitch-original-src="76c94f02c257ace9===../../uploads/whatsapp-image-2026-12-15-at-10-50-20-pm-92f72c.jpg">
+            <span class="font-headline text-title-lg text-light-on-surface">OGS Market</span>
+          </div>
+          <p class="font-body text-body-sm text-light-on-surface-variant mb-gutter-md text-balance">
+            Single-owner international marketplace for physical goods, instant digital downloads, and authorised digital subscriptions.
+          </p>
+          <p class="font-body text-body-sm text-light-on-surface-variant text-balance">
+            Active Markets: Nigeria, United Kingdom, United States, Canada, Ghana.
+          </p>
+        </div>
+
+        <div>
+          <h3 class="font-title text-title-md text-light-on-surface mb-gutter-md">Marketplace</h3>
+          <ul class="space-y-2 font-body text-body-sm text-light-on-surface-variant">
+            <li><a href="#trending-products" class="hover:text-light-primary">Physical Products</a></li>
+            <li><a href="#digital-products-section" class="hover:text-light-primary">Digital Products</a></li>
+            <li><a href="#subscriptions-section" class="hover:text-light-primary">Subscription Products</a></li>
+            <li><a href="#special-offers" class="hover:text-light-primary">Special Offers</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h3 class="font-title text-title-md text-light-on-surface mb-gutter-md">Customer Care</h3>
+          <ul class="space-y-2 font-body text-body-sm text-light-on-surface-variant">
+            <li><a href="#account" class="hover:text-light-primary">My Account &amp; Library</a></li>
+            <li><a href="#track-order" class="hover:text-light-primary">Live Order Tracking</a></li>
+            <li><a href="#support" class="hover:text-light-primary">Live Chat &amp; WhatsApp</a></li>
+            <li><a href="#support" class="hover:text-light-primary">FAQ &amp; Support Tickets</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h3 class="font-title text-title-md text-light-on-surface mb-gutter-md">Trust &amp; Policies</h3>
+          <ul class="space-y-2 font-body text-body-sm text-light-on-surface-variant">
+            <li><a href="#delivery" class="hover:text-light-primary">International Delivery Info</a></li>
+            <li><a href="#refunds" class="hover:text-light-primary">Refund &amp; Return Policy</a></li>
+            <li><a href="#privacy" class="hover:text-light-primary">Privacy Policy</a></li>
+            <li><a href="#terms" class="hover:text-light-primary">Terms of Service</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="border-t border-light-outline-variant bg-light-surface pb-24">
+        <div class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl py-gutter-md flex flex-wrap items-center justify-between gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
+          <span>© 2026 OGS Market. All rights reserved.</span>
+          <span>Displayed local currencies are estimates; actual payment gateway settlement currency is confirmed at checkout.</span>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Floating AI Shopping Assistant Drawer -->
+    <div class="fixed bottom-6 right-6 z-50 flex flex-col items-end gap-gutter-sm">
+      <div id="ai-assistant-panel" hidden role="dialog" aria-label="OGS Market AI Shopping Assistant" class="w-80 sm:w-96 rounded-lg border border-light-outline-variant bg-light-surface shadow-xl overflow-hidden">
+        <div class="bg-light-primary text-light-on-primary px-gutter-md py-3 flex items-center justify-between">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">auto_awesome</span>
+            <div>
+              <p class="font-title text-title-md">OGS Market Assistant</p>
+              <p class="font-body text-body-sm text-light-on-primary-container">Ask in plain English</p>
+            </div>
+          </div>
+          <button id="close-ai-assistant" type="button" aria-label="Close AI Shopping Assistant" class="p-1 rounded hover:bg-light-primary-container cursor-pointer">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">close</span>
+          </button>
+        </div>
+
+        <div id="ai-chat-messages" class="p-gutter-md space-y-3 max-h-72 overflow-y-auto bg-light-surface-container-low">
+          <div class="rounded-md bg-light-surface border border-light-outline-variant p-3 font-body text-body-sm text-light-on-surface">
+            Hi! Tell me what you&#39;re looking for—like &#34;noise-cancelling headphones under $200&#34; or &#34;Canva Pro annual plan in Naira&#34;.
+          </div>
+        </div>
+
+        <form id="ai-chat-form" class="p-gutter-sm bg-light-surface border-t border-light-outline-variant flex items-center gap-gutter-xs">
+          <label for="ai-chat-input" class="sr-only">Describe what you need</label>
+          <input id="ai-chat-input" type="text" placeholder="Describe what you need..." class="flex-1 rounded border border-light-outline-variant bg-light-surface-container-low px-3 py-2 font-body text-body-sm text-light-on-surface focus:border-light-primary focus:ring-0">
+          <button type="submit" aria-label="Send message" class="inline-flex items-center justify-center w-9 h-9 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container cursor-pointer">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">send</span>
+          </button>
+        </form>
+      </div>
+
+      <button id="ai-assistant-fab" type="button" class="inline-flex items-center gap-gutter-xs px-gutter-md py-3 rounded-full bg-light-primary text-light-on-primary shadow-lg hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">auto_awesome</span>
+        <span class="font-label text-label-lg">AI Assistant</span>
+      </button>
+    </div>
+
+    <!-- Lightweight Toast Feedback -->
+    <div id="toast-banner" hidden role="status" class="fixed bottom-6 left-6 z-50 px-gutter-md py-3 rounded-md bg-light-inverse-surface text-light-inverse-on-surface shadow-lg font-label text-label-md flex items-center gap-gutter-sm">
+      <span class="material-symbols-outlined text-title-md text-light-inverse-primary" aria-hidden="true">check_circle</span>
+      <span id="toast-message">Added to cart</span>
+    </div>
+
+  </div>
+
+  <script>
+    (function () {
+      const currencyConfig = {
+        USD: { symbol: '$', rate: 1, label: 'United States — USD ($)' },
+        GBP: { symbol: '£', rate: 0.79, label: 'United Kingdom — GBP (£)' },
+        CAD: { symbol: 'CA$', rate: 1.38, label: 'Canada — CAD ($)' },
+        NGN: { symbol: '₦', rate: 1620, label: 'Nigeria — NGN (₦)' },
+        GHS: { symbol: 'GH₵', rate: 15.4, label: 'Ghana — GHS (GH₵)' }
+      };
+
+      const countrySelect = document.getElementById('country-currency-select');
+      const currencyBanner = document.getElementById('currency-status-banner');
+      const priceEls = document.querySelectorAll('.price-display');
+
+      function formatCurrency(usdAmount, code) {
+        const cfg = currencyConfig[code] || currencyConfig.USD;
+        const val = usdAmount * cfg.rate;
+        if (code === 'NGN') {
+          return cfg.symbol + Math.round(val).toLocaleString('en-US');
+        }
+        return cfg.symbol + val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      }
+
+      if (countrySelect) {
+        countrySelect.addEventListener('change', function (e) {
+          const code = e.target.value;
+          const cfg = currencyConfig[code] || currencyConfig.USD;
+          priceEls.forEach(function (el) {
+            const usd = parseFloat(el.getAttribute('data-usd') || '0');
+            el.textContent = formatCurrency(usd, code);
+          });
+          if (currencyBanner) {
+            currencyBanner.innerHTML = 'Viewing prices in <strong class="text-light-on-surface">' + cfg.label + '</strong>. Checkout clearly displays your gateway settlement currency before payment.';
+          }
+        });
+      }
+
+      // Division Filter Tabs
+      const divisionTabs = document.querySelectorAll('.division-tab');
+      const productCards = document.querySelectorAll('.product-card');
+      const divisionLabel = document.getElementById('active-division-label');
+
+      divisionTabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          const filter = tab.getAttribute('data-division-filter');
+          divisionTabs.forEach(function (t) {
+            t.setAttribute('aria-pressed', 'false');
+            t.classList.remove('border-light-primary', 'bg-light-surface-container', 'text-light-primary');
+            t.classList.add('border-light-outline-variant', 'bg-light-surface', 'text-light-on-surface');
+          });
+          tab.setAttribute('aria-pressed', 'true');
+          tab.classList.add('border-light-primary', 'bg-light-surface-container', 'text-light-primary');
+          tab.classList.remove('border-light-outline-variant', 'bg-light-surface', 'text-light-on-surface');
+
+          productCards.forEach(function (card) {
+            const div = card.getAttribute('data-division');
+            card.hidden = !(filter === 'all' || div === filter);
+          });
+
+          if (divisionLabel) {
+            divisionLabel.textContent = tab.textContent.trim();
+          }
+        });
+      });
+
+      // Toast & Cart / Wishlist Counters
+      let cartCount = 3;
+      let wishlistCount = 2;
+      const cartBadge = document.querySelector('#cart-count-badge span');
+      const wishlistBadge = document.querySelector('#wishlist-count-badge span');
+      const toastBanner = document.getElementById('toast-banner');
+      const toastMessage = document.getElementById('toast-message');
+      let toastTimer = null;
+
+      function showToast(msg) {
+        if (!toastBanner || !toastMessage) return;
+        toastMessage.textContent = msg;
+        toastBanner.hidden = false;
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () {
+          toastBanner.hidden = true;
+        }, 2500);
+      }
+
+      document.querySelectorAll('.add-to-cart-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          cartCount += 1;
+          if (cartBadge) cartBadge.textContent = String(cartCount);
+          showToast('Added to your OGS Market cart');
+        });
+      });
+
+      document.querySelectorAll('.wishlist-toggle').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const icon = btn.querySelector('.material-symbols-outlined');
+          const active = btn.getAttribute('data-saved') === 'true';
+          if (active) {
+            btn.setAttribute('data-saved', 'false');
+            if (icon) icon.style.fontVariationSettings = "'FILL' 0";
+            btn.classList.remove('text-light-primary');
+            wishlistCount = Math.max(0, wishlistCount - 1);
+            showToast('Removed from wishlist');
+          } else {
+            btn.setAttribute('data-saved', 'true');
+            if (icon) icon.style.fontVariationSettings = "'FILL' 1";
+            btn.classList.add('text-light-primary');
+            wishlistCount += 1;
+            showToast('Saved to wishlist');
+          }
+          if (wishlistBadge) wishlistBadge.textContent = String(wishlistCount);
+        });
+      });
+
+      // Coupon copy
+      const copyCouponBtn = document.getElementById('copy-coupon-btn');
+      if (copyCouponBtn) {
+        copyCouponBtn.addEventListener('click', function () {
+          showToast('Coupon OGS15 ready for checkout');
+        });
+      }
+
+      // Search suggestions
+      const searchInput = document.getElementById('marketplace-search');
+      const suggestionsList = document.getElementById('search-suggestions-list');
+      if (searchInput && suggestionsList) {
+        searchInput.addEventListener('focus', function () {
+          suggestionsList.hidden = false;
+          searchInput.setAttribute('aria-expanded', 'true');
+        });
+        document.addEventListener('click', function (e) {
+          if (!e.target.closest('#header-search-form')) {
+            suggestionsList.hidden = true;
+            searchInput.setAttribute('aria-expanded', 'false');
+          }
+        });
+        suggestionsList.querySelectorAll('li').forEach(function (item) {
+          item.addEventListener('click', function () {
+            searchInput.value = item.getAttribute('data-query') || '';
+            suggestionsList.hidden = true;
+            searchInput.setAttribute('aria-expanded', 'false');
+            showToast('Showing results for "' + searchInput.value + '"');
+          });
+        });
+      }
+
+      // Newsletter
+      const newsletterForm = document.getElementById('newsletter-form');
+      const newsletterFeedback = document.getElementById('newsletter-feedback');
+      if (newsletterForm && newsletterFeedback) {
+        newsletterForm.addEventListener('submit', function (e) {
+          e.preventDefault();
+          newsletterFeedback.hidden = false;
+          newsletterForm.reset();
+        });
+      }
+
+      // AI Shopping Assistant Drawer
+      const aiPanel = document.getElementById('ai-assistant-panel');
+      const aiFab = document.getElementById('ai-assistant-fab');
+      const aiNavBtn = document.getElementById('open-ai-assistant-nav');
+      const aiClose = document.getElementById('close-ai-assistant');
+      const aiForm = document.getElementById('ai-chat-form');
+      const aiInput = document.getElementById('ai-chat-input');
+      const aiMessages = document.getElementById('ai-chat-messages');
+
+      function toggleAiPanel(open) {
+        if (!aiPanel) return;
+        aiPanel.hidden = !open;
+      }
+      if (aiFab) aiFab.addEventListener('click', function () { toggleAiPanel(aiPanel.hidden); });
+      if (aiNavBtn) aiNavBtn.addEventListener('click', function () { toggleAiPanel(true); });
+      if (aiClose) aiClose.addEventListener('click', function () { toggleAiPanel(false); });
+
+      if (aiForm && aiInput && aiMessages) {
+        aiForm.addEventListener('submit', function (e) {
+          e.preventDefault();
+          const text = aiInput.value.trim();
+          if (!text) return;
+          const userBubble = document.createElement('div');
+          userBubble.className = 'rounded-md bg-light-primary text-light-on-primary p-3 font-body text-body-sm ml-6';
+          userBubble.textContent = text;
+          aiMessages.appendChild(userBubble);
+
+          const botBubble = document.createElement('div');
+          botBubble.className = 'rounded-md bg-light-surface border border-light-outline-variant p-3 font-body text-body-sm text-light-on-surface mr-4';
+          botBubble.textContent = 'I found top matches in our Physical, Digital, and Subscription divisions—check Studio Wireless ANC Headphones ($189) and Canva Pro Annual ($54) above.';
+          aiMessages.appendChild(botBubble);
+          aiInput.value = '';
+          aiMessages.scrollTop = aiMessages.scrollHeight;
+        });
+      }
+    })();
+  </script>
+
+
+</body></html>

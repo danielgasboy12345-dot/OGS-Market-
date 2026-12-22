@@ -1,0 +1,847 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OGS Market — Shopping Cart &amp; Checkout</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="fe27c69838bcb43f===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#14532D',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#78350F',
+        'light-primary': '#0035C5',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#0047FF',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#4658AC',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#EFF4FF',
+        'light-on-secondary-container': '#00228A',
+        'light-tertiary': '#8D1C00',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#FFDAD2',
+        'light-on-tertiary-container': '#621100',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FFFFFF',
+        'light-on-background': '#111827',
+        'light-surface': '#FFFFFF',
+        'light-surface-dim': '#F3F4F6',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F6F8FF',
+        'light-surface-container': '#EFF4FF',
+        'light-surface-container-high': '#E6EEFF',
+        'light-surface-container-highest': '#DCE7FF',
+        'light-on-surface': '#111827',
+        'light-surface-variant': '#F3F4F6',
+        'light-on-surface-variant': '#525866',
+        'light-outline': '#6B7280',
+        'light-outline-variant': '#E5E7EB',
+        'light-inverse-surface': '#1F2937',
+        'light-inverse-on-surface': '#F9FAFB',
+        'light-inverse-primary': '#B9C3FF',
+        'light-shadow': '#000000',
+        'light-scrim': '#000000',
+        'dark-primary': '#B9C3FF',
+        'dark-on-primary': '#00228A',
+        'dark-primary-container': '#0047FF',
+        'dark-on-primary-container': '#FFFFFF',
+        'dark-secondary': '#B9C3FF',
+        'dark-on-secondary': '#11277B',
+        'dark-secondary-container': '#2D3F93',
+        'dark-on-secondary-container': '#DDE1FF',
+        'dark-tertiary': '#FFB4A2',
+        'dark-on-tertiary': '#621100',
+        'dark-tertiary-container': '#B82800',
+        'dark-on-tertiary-container': '#FFD1C6',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#11131D',
+        'dark-on-background': '#E2E1F0',
+        'dark-surface': '#11131D',
+        'dark-surface-dim': '#11131D',
+        'dark-surface-bright': '#282934',
+        'dark-surface-container-lowest': '#0C0E17',
+        'dark-surface-container-low': '#191B25',
+        'dark-surface-container': '#1D1F29',
+        'dark-surface-container-high': '#282934',
+        'dark-surface-container-highest': '#33343F',
+        'dark-on-surface': '#E2E1F0',
+        'dark-surface-variant': '#2E303A',
+        'dark-on-surface-variant': '#C4C5DA',
+        'dark-outline': '#8E8FA3',
+        'dark-outline-variant': '#374151',
+        'dark-inverse-surface': '#E2E1F0',
+        'dark-inverse-on-surface': '#1F2937',
+        'dark-inverse-primary': '#0046FA',
+        'dark-shadow': '#000000',
+        'dark-scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '56px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Instrument Sans"', 'sans-serif'],
+        'headline': ['"Instrument Sans"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['48px', { lineHeight: '54px', letterSpacing: '-0.96px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.48px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '40px', letterSpacing: '-0.48px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '32px', letterSpacing: '-0.24px', fontWeight: '600' }],
+        'headline-sm': ['20px', { lineHeight: '28px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '240ms',
+        'surface-exit': '160ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-light-background text-light-on-background font-body antialiased">
+  <div class="min-h-screen flex flex-col bg-light-surface">
+
+    <!-- Focused Task-Flow Header -->
+    <header class="sticky top-0 z-40 bg-light-surface border-b border-light-outline-variant">
+      <div class="max-w-[1360px] mx-auto px-gutter-md lg:px-gutter-xl py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-gutter-sm">
+        <div class="flex items-center gap-gutter-md">
+          <a href="../home/OGSMarketHomepage.html" class="inline-flex items-center gap-gutter-xs px-3 h-10 rounded border border-light-outline-variant bg-light-surface text-light-on-surface hover:bg-light-surface-container-low hover:border-light-primary transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_back</span>
+            <span class="font-label text-label-md hidden sm:inline">Back to Store</span>
+          </a>
+
+          <a href="../home/OGSMarketHomepage.html" class="flex items-center gap-gutter-sm">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrAQszaW_lVUBDXJ1jKvp9fzoX4CRwHULN9mcsceRobguygomUdv0cKao5OrEiiuqZ9NezBBw3XnFkF_yE2It6Qe11lYXk6gnAn3RXhm62M-qm0zFomKQjJx3wb3TURGGzu04xcuogiGDcv7RgtzoSpjVgTYQScdZPrsX8iasC9BpTJv8bOsyCrrbdntne49zCUdBqFkP5vO2XmU5-SuheQQ-Kc2Rlk_4V96zzMpguY2TNkEtz_S5savQhQ" alt="OGS Market monogram logo" class="w-9 h-9 rounded object-cover border border-light-outline-variant" data-stitch-original-src="76c94f02c257ace9===../../uploads/whatsapp-image-2026-12-15-at-10-50-20-pm-92f72c.jpg">
+            <div class="flex flex-col">
+              <span class="font-headline text-title-md text-light-on-surface">OGS Market</span>
+              <span class="font-label text-label-sm text-light-on-surface-variant">Secure Checkout</span>
+            </div>
+          </a>
+        </div>
+
+        <div class="flex items-center gap-gutter-sm">
+          <!-- Country & Currency Selector -->
+          <div class="h-10 flex items-center gap-1.5 px-2.5 sm:px-3 rounded border border-light-outline-variant bg-light-surface-container-low">
+            <span class="material-symbols-outlined text-title-md text-light-primary hidden sm:inline-block" aria-hidden="true">public</span>
+            <select id="checkout-currency-select" aria-label="Select country and currency" class="max-w-[120px] sm:max-w-none bg-transparent border-0 p-0 pr-5 font-label text-label-md text-light-on-surface focus:ring-0 cursor-pointer">
+              <option value="NGN">Nigeria • NGN (₦)</option>
+              <option value="GBP">United Kingdom • GBP (£)</option>
+              <option value="USD" selected>United States • USD ($)</option>
+              <option value="CAD">Canada • CAD ($)</option>
+              <option value="GHS">Ghana • GHS (GH₵)</option>
+            </select>
+          </div>
+
+          <div class="hidden md:inline-flex items-center gap-1.5 h-10 px-3 rounded bg-success-container text-on-success-container">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">lock</span>
+            <span class="font-label text-label-md">256-bit Encrypted</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="flex-1 max-w-[1360px] w-full mx-auto px-gutter-md lg:px-gutter-xl py-gutter-lg lg:py-gutter-xl">
+
+      <!-- Checkout Step Indicator -->
+      <div class="flex flex-wrap items-center justify-between gap-gutter-md mb-gutter-lg pb-gutter-md border-b border-light-outline-variant">
+        <div>
+          <h1 id="page-heading" class="font-headline text-headline-lg text-light-on-surface">Shopping Cart &amp; Checkout</h1>
+          <p id="page-subheading" class="font-body text-body-md text-light-on-surface-variant">Review physical, digital, and subscription items in one unified order.</p>
+        </div>
+        <div class="flex items-center gap-gutter-sm">
+          <span id="step-pill-1" class="px-3 py-1 rounded-full bg-light-primary text-light-on-primary font-label text-label-md">1. Cart &amp; Details</span>
+          <span class="material-symbols-outlined text-title-md text-light-outline" aria-hidden="true">chevron_right</span>
+          <span id="step-pill-2" class="px-3 py-1 rounded-full bg-light-surface-container text-light-on-surface-variant font-label text-label-md">2. Confirmation</span>
+        </div>
+      </div>
+
+      <!-- VIEW 1: CART & CHECKOUT FORM -->
+      <div id="checkout-main-view" class="grid grid-cols-1 lg:grid-cols-12 gap-gutter-xl items-start">
+
+        <!-- Left Column (7 cols): Cart Items, Saved Cart, Account Mode, Delivery, Shipping, Payment -->
+        <div class="lg:col-span-7 flex flex-col gap-gutter-lg">
+
+          <!-- Section 1: Shopping Cart -->
+          <section class="rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg">
+            <div class="flex items-center justify-between gap-gutter-sm mb-gutter-md">
+              <h2 class="font-headline text-headline-sm text-light-on-surface">Your Cart (<span id="cart-item-count" class="tabular-nums">3</span> items)</h2>
+              <span class="font-label text-label-md text-light-primary">Mixed Divisions</span>
+            </div>
+
+            <div id="cart-items-list" class="divide-y divide-light-outline-variant">
+
+              <!-- Cart Item 1: Physical -->
+              <article class="cart-item py-gutter-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-gutter-md" data-id="headphones" data-unit-usd="189.00" data-qty="1">
+                <div class="flex items-start gap-gutter-md">
+                  <img src="https://lh3.googleusercontent.com/aida/ALJJyrCkGRbvPS_k8psfaNUOOOp7MLPyxb_7Z3gkDs3xJ6ua7vL2r_CKE6v5DIWwspwBEmIRcq9H6eIgWYgriJv3Zh9t_1mQ3ieK1g65URdttNmbsK4NYWJerAAkM5MS0iF36nrQU9djg1lt2THWT-jLdnacn3XnW9znzWe67cl3bY4B1ZZjjQhlghmB3YJKRVMIo7dauOsTeFzJGXCi6xda_entM46lPyq_cjgzGPtV62cv6cvr08HdIDa5" alt="Studio Wireless ANC Headphones" class="w-20 h-20 rounded object-cover border border-light-outline-variant shrink-0" data-stitch-original-src="088b007a938a6492===../../images/prod_headphones.jpg">
+                  <div>
+                    <span class="inline-block px-2 py-0.5 rounded-full bg-light-surface-variant text-light-on-surface-variant font-label text-label-sm mb-1">Physical • Electronics</span>
+                    <h3 class="font-title text-title-md text-light-on-surface">Studio Wireless ANC Headphones</h3>
+                    <p class="font-body text-body-sm text-light-on-surface-variant">Matte White / Cobalt Blue • Ships in 2–4 days</p>
+                    <div class="flex items-center gap-gutter-md mt-2">
+                      <button type="button" class="save-later-btn font-label text-label-md text-light-primary hover:underline cursor-pointer">Save for later</button>
+                      <button type="button" class="remove-item-btn font-label text-label-md text-light-error hover:underline cursor-pointer">Remove</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="flex sm:flex-col items-center sm:items-end justify-between w-full sm:w-auto gap-gutter-sm">
+                  <span class="item-line-price font-title text-title-lg text-light-on-surface tabular-nums">$189.00</span>
+                  <div class="inline-flex items-center rounded border border-light-outline-variant bg-light-surface-container-low">
+                    <button type="button" aria-label="Decrease quantity" class="qty-dec w-8 h-8 flex items-center justify-center text-light-on-surface hover:bg-light-surface-container cursor-pointer">−</button>
+                    <span class="qty-val w-8 text-center font-label text-label-md tabular-nums">1</span>
+                    <button type="button" aria-label="Increase quantity" class="qty-inc w-8 h-8 flex items-center justify-center text-light-on-surface hover:bg-light-surface-container cursor-pointer">+</button>
+                  </div>
+                </div>
+              </article>
+
+              <!-- Cart Item 2: Digital -->
+              <article class="cart-item py-gutter-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-gutter-md" data-id="notion-kit" data-unit-usd="29.00" data-qty="1">
+                <div class="flex items-start gap-gutter-md">
+                  <img src="https://lh3.googleusercontent.com/aida/ALJJyrCGvqvssP2fTNBuaBk-dSkm9qtZ3swozZzAtB87gZiGNetVcXeFkwZMVj8PpvEWdWSuqf2Xajxq9vuGUTyapO0gPoMrDc9XXKC0gam_sZ7dlrDCmE9IoKM4Sq1U_BEexixnDvxwFC8cbNJ-UPuyVRYnhWCSMBxs0R9QenTIN_L4jYaLObAZm_ijq11tgF9Wd4QFASl6NVPNz0MkzBarRD76X6NzakyxBupM8rO4fxLTWS-Is9yBnr5muPM" alt="Business &amp; Finance Notion Kit" class="w-20 h-20 rounded object-cover border border-light-outline-variant shrink-0" data-stitch-original-src="ed4b0063170d975b===../../images/prod_digital_kit.jpg">
+                  <div>
+                    <span class="inline-block px-2 py-0.5 rounded-full bg-light-surface-container text-light-primary font-label text-label-sm mb-1">Digital • Instant Download</span>
+                    <h3 class="font-title text-title-md text-light-on-surface">Business &amp; Finance Notion Kit</h3>
+                    <p class="font-body text-body-sm text-light-on-surface-variant">PDF + ZIP • Delivered to Customer Library</p>
+                    <div class="flex items-center gap-gutter-md mt-2">
+                      <button type="button" class="save-later-btn font-label text-label-md text-light-primary hover:underline cursor-pointer">Save for later</button>
+                      <button type="button" class="remove-item-btn font-label text-label-md text-light-error hover:underline cursor-pointer">Remove</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="flex sm:flex-col items-center sm:items-end justify-between w-full sm:w-auto gap-gutter-sm">
+                  <span class="item-line-price font-title text-title-lg text-light-on-surface tabular-nums">$29.00</span>
+                  <span class="font-label text-label-sm text-light-on-surface-variant">License Qty: 1</span>
+                </div>
+              </article>
+
+              <!-- Cart Item 3: Subscription -->
+              <article class="cart-item py-gutter-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-gutter-md" data-id="canva-pro" data-unit-usd="54.00" data-qty="1">
+                <div class="flex items-start gap-gutter-md">
+                  <div class="w-20 h-20 rounded bg-light-surface-container border border-light-outline-variant flex items-center justify-center shrink-0">
+                    <span class="material-symbols-outlined text-headline-md text-light-primary" aria-hidden="true">design_services</span>
+                  </div>
+                  <div>
+                    <span class="inline-block px-2 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm mb-1">Subscription • 12 Months</span>
+                    <h3 class="font-title text-title-md text-light-on-surface">Canva Pro Annual Seat</h3>
+                    <p class="font-body text-body-sm text-light-on-surface-variant">Authorised Email Activation • Valid until 17 Dec 2027</p>
+                    <div class="flex items-center gap-gutter-md mt-2">
+                      <button type="button" class="save-later-btn font-label text-label-md text-light-primary hover:underline cursor-pointer">Save for later</button>
+                      <button type="button" class="remove-item-btn font-label text-label-md text-light-error hover:underline cursor-pointer">Remove</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="flex sm:flex-col items-center sm:items-end justify-between w-full sm:w-auto gap-gutter-sm">
+                  <span class="item-line-price font-title text-title-lg text-light-on-surface tabular-nums">$54.00</span>
+                  <span class="font-label text-label-sm text-light-primary">Auto-renew: Off</span>
+                </div>
+              </article>
+
+            </div>
+          </section>
+
+          <!-- Section 2: Saved Cart -->
+          <section class="rounded-lg border border-light-outline-variant bg-light-surface-container-low p-gutter-lg">
+            <div class="flex items-center justify-between mb-gutter-sm">
+              <h2 class="font-headline text-title-lg text-light-on-surface">Saved Cart (<span id="saved-count" class="tabular-nums">1</span>)</h2>
+              <span class="font-body text-body-sm text-light-on-surface-variant">Move items back whenever you&#39;re ready</span>
+            </div>
+            <div id="saved-cart-list" class="divide-y divide-light-outline-variant">
+              <div class="saved-item py-3 flex items-center justify-between gap-gutter-md" data-id="watch" data-unit-usd="145.00" data-name="Chrono Steel Minimalist Watch">
+                <div class="flex items-center gap-gutter-sm">
+                  <img src="https://lh3.googleusercontent.com/aida/ALJJyrBAdPQR0n7VbID4C1vrK6NxXXnnzUtFMgs0IA-w5DsUUIqM-U6ZKUIDE9_bCAZKGjZEMEa3-chnFoSQMonSS3HrIB2LkzkXqWnw1RUKbiD5wTHXT4l8m0qmeQOt7LIOyCX8gSEbvszQhPv-WmnWpjsN9tLn2350ySPLP0brMNrp2X6uyKuD51-o1UeuPPTis7X4v4tEC31m4XKISLOGOCG353Fs-jwZW98c1maXVnzDHFcjDw" alt="Chrono Steel Minimalist Watch" class="w-12 h-12 rounded object-cover border border-light-outline-variant" data-stitch-original-src="cc7450abb79e4b86===../../images/prod_watch.jpg">
+                  <div>
+                    <p class="font-title text-title-md text-light-on-surface">Chrono Steel Minimalist Watch</p>
+                    <p class="font-body text-body-sm text-light-on-surface-variant">Physical • Watches</p>
+                  </div>
+                </div>
+                <div class="flex items-center gap-gutter-md">
+                  <span class="saved-price font-label text-label-lg text-light-on-surface tabular-nums" data-usd="145.00">$145.00</span>
+                  <button type="button" class="move-to-cart-btn px-3 py-1.5 rounded border border-light-primary bg-light-surface text-light-primary font-label text-label-md hover:bg-light-surface-container transition-colors cursor-pointer">
+                    Move to Cart
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Section 3: Guest vs Registered Customer Checkout -->
+          <section class="rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg">
+            <h2 class="font-headline text-headline-sm text-light-on-surface mb-gutter-md">1. Customer Details</h2>
+            <div class="grid grid-cols-2 gap-gutter-sm p-1 rounded bg-light-surface-container-low border border-light-outline-variant mb-gutter-md">
+              <button id="mode-registered-btn" type="button" aria-pressed="true" class="py-2 px-3 rounded bg-light-surface text-light-primary shadow-sm font-label text-label-lg cursor-pointer transition-colors">
+                Registered Customer
+              </button>
+              <button id="mode-guest-btn" type="button" aria-pressed="false" class="py-2 px-3 rounded text-light-on-surface-variant hover:text-light-on-surface font-label text-label-lg cursor-pointer transition-colors">
+                Guest Checkout
+              </button>
+            </div>
+
+            <!-- Registered Customer Summary -->
+            <div id="registered-panel" class="rounded-md bg-light-surface-container-low border border-light-outline-variant p-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
+              <div class="flex items-center gap-gutter-sm">
+                <div class="w-10 h-10 rounded-full bg-light-primary text-light-on-primary flex items-center justify-center font-label text-label-lg">AO</div>
+                <div>
+                  <p class="font-title text-title-md text-light-on-surface">Adaeze Okafor</p>
+                  <p class="font-body text-body-sm text-light-on-surface-variant">adaeze.okafor@example-mail.com • Saved addresses &amp; digital library active</p>
+                </div>
+              </div>
+              <span class="px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Signed In</span>
+            </div>
+
+            <!-- Guest Checkout Inputs -->
+            <div id="guest-panel" hidden class="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
+              <div>
+                <label for="guest-name" class="block font-label text-label-md text-light-on-surface mb-1">Full Name</label>
+                <input id="guest-name" type="text" placeholder="Enter your full name" class="w-full rounded border border-light-outline-variant bg-light-surface px-3 py-2 font-body text-body-md focus:border-light-primary focus:ring-0">
+              </div>
+              <div>
+                <label for="guest-email" class="block font-label text-label-md text-light-on-surface mb-1">Email (for receipts &amp; digital delivery)</label>
+                <input id="guest-email" type="email" placeholder="you@domain.com" class="w-full rounded border border-light-outline-variant bg-light-surface px-3 py-2 font-body text-body-md focus:border-light-primary focus:ring-0">
+              </div>
+            </div>
+          </section>
+
+          <!-- Section 4: Delivery Address & Shipping Options -->
+          <section class="rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg">
+            <h2 class="font-headline text-headline-sm text-light-on-surface mb-gutter-md">2. Delivery Address &amp; Shipping</h2>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md mb-gutter-lg">
+              <div>
+                <label for="delivery-country" class="block font-label text-label-md text-light-on-surface mb-1">Destination Country</label>
+                <select id="delivery-country" class="w-full rounded border border-light-outline-variant bg-light-surface px-3 py-2 font-body text-body-md focus:border-light-primary focus:ring-0">
+                  <option value="NGN">Nigeria</option>
+                  <option value="GBP">United Kingdom</option>
+                  <option value="USD" selected>United States</option>
+                  <option value="CAD">Canada</option>
+                  <option value="GHS">Ghana</option>
+                </select>
+              </div>
+              <div>
+                <label for="delivery-phone" class="block font-label text-label-md text-light-on-surface mb-1">Phone Number</label>
+                <input id="delivery-phone" type="tel" value="+1 (415) 555-0194" class="w-full rounded border border-light-outline-variant bg-light-surface px-3 py-2 font-body text-body-md focus:border-light-primary focus:ring-0">
+              </div>
+              <div class="sm:col-span-2">
+                <label for="delivery-street" class="block font-label text-label-md text-light-on-surface mb-1">Street Address</label>
+                <input id="delivery-street" type="text" value="742 Market Street, Suite 4B" class="w-full rounded border border-light-outline-variant bg-light-surface px-3 py-2 font-body text-body-md focus:border-light-primary focus:ring-0">
+              </div>
+              <div>
+                <label for="delivery-city" class="block font-label text-label-md text-light-on-surface mb-1">City</label>
+                <input id="delivery-city" type="text" value="San Francisco" class="w-full rounded border border-light-outline-variant bg-light-surface px-3 py-2 font-body text-body-md focus:border-light-primary focus:ring-0">
+              </div>
+              <div>
+                <label for="delivery-postal" class="block font-label text-label-md text-light-on-surface mb-1">State / Postal Code</label>
+                <input id="delivery-postal" type="text" value="CA 94102" class="w-full rounded border border-light-outline-variant bg-light-surface px-3 py-2 font-body text-body-md focus:border-light-primary focus:ring-0">
+              </div>
+            </div>
+
+            <!-- Shipping Options -->
+            <h3 class="font-title text-title-md text-light-on-surface mb-gutter-sm">Shipping Method (Physical Items)</h3>
+            <div class="space-y-2.5">
+              <label class="flex items-center justify-between p-3 rounded-md border border-light-primary bg-light-surface-container-low cursor-pointer">
+                <div class="flex items-center gap-gutter-sm">
+                  <input type="radio" name="shipping-option" value="12.00" checked class="text-light-primary focus:ring-light-primary">
+                  <div>
+                    <p class="font-label text-label-lg text-light-on-surface">Standard Tracked International</p>
+                    <p class="font-body text-body-sm text-light-on-surface-variant">Estimated 4–6 business days • Doorstep tracking</p>
+                  </div>
+                </div>
+                <span class="ship-price font-label text-label-lg text-light-on-surface tabular-nums" data-usd="12.00">$12.00</span>
+              </label>
+
+              <label class="flex items-center justify-between p-3 rounded-md border border-light-outline-variant bg-light-surface hover:bg-light-surface-container-low cursor-pointer">
+                <div class="flex items-center gap-gutter-sm">
+                  <input type="radio" name="shipping-option" value="28.00" class="text-light-primary focus:ring-light-primary">
+                  <div>
+                    <p class="font-label text-label-lg text-light-on-surface">Express Air Courier (DHL / FedEx)</p>
+                    <p class="font-body text-body-sm text-light-on-surface-variant">Estimated 2–3 business days • Priority customs</p>
+                  </div>
+                </div>
+                <span class="ship-price font-label text-label-lg text-light-on-surface tabular-nums" data-usd="28.00">$28.00</span>
+              </label>
+
+              <div class="p-3 rounded-md bg-light-surface-container border border-light-outline-variant flex items-center justify-between">
+                <div class="flex items-center gap-gutter-xs">
+                  <span class="material-symbols-outlined text-title-md text-light-primary" aria-hidden="true">bolt</span>
+                  <span class="font-body text-body-sm text-light-on-secondary-container">Digital downloads &amp; Canva Pro activation deliver instantly after confirmation.</span>
+                </div>
+                <span class="font-label text-label-md text-success">Free</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Section 5: Payment Selection -->
+          <section class="rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg">
+            <h2 class="font-headline text-headline-sm text-light-on-surface mb-gutter-xs">3. Payment Method</h2>
+            <p class="font-body text-body-sm text-light-on-surface-variant mb-gutter-md">
+              Interface prototype only — payment gateways are not live-connected and no card secrets are stored.
+            </p>
+
+            <div class="space-y-2.5">
+              <label class="flex items-center justify-between p-3 rounded-md border border-light-primary bg-light-surface-container-low cursor-pointer">
+                <div class="flex items-center gap-gutter-sm">
+                  <input type="radio" name="payment-method" value="USD" checked class="text-light-primary focus:ring-light-primary">
+                  <div>
+                    <p class="font-label text-label-lg text-light-on-surface">International Debit / Credit Card (Visa, Mastercard)</p>
+                    <p class="font-body text-body-sm text-light-on-surface-variant">Gateway settles in USD ($)</p>
+                  </div>
+                </div>
+                <span class="font-mono text-mono-sm text-light-primary">USD ($)</span>
+              </label>
+
+              <label class="flex items-center justify-between p-3 rounded-md border border-light-outline-variant bg-light-surface hover:bg-light-surface-container-low cursor-pointer">
+                <div class="flex items-center gap-gutter-sm">
+                  <input type="radio" name="payment-method" value="NGN" class="text-light-primary focus:ring-light-primary">
+                  <div>
+                    <p class="font-label text-label-lg text-light-on-surface">Local Bank Transfer / Naira Card (NG &amp; GH Regional Gateway)</p>
+                    <p class="font-body text-body-sm text-light-on-surface-variant">Gateway settles in NGN (₦)</p>
+                  </div>
+                </div>
+                <span class="font-mono text-mono-sm text-light-on-surface-variant">NGN (₦)</span>
+              </label>
+
+              <label class="flex items-center justify-between p-3 rounded-md border border-light-outline-variant bg-light-surface hover:bg-light-surface-container-low cursor-pointer">
+                <div class="flex items-center gap-gutter-sm">
+                  <input type="radio" name="payment-method" value="GBP" class="text-light-primary focus:ring-light-primary">
+                  <div>
+                    <p class="font-label text-label-lg text-light-on-surface">UK Faster Payments / GBP Wallet</p>
+                    <p class="font-body text-body-sm text-light-on-surface-variant">Gateway settles in GBP (£)</p>
+                  </div>
+                </div>
+                <span class="font-mono text-mono-sm text-light-on-surface-variant">GBP (£)</span>
+              </label>
+            </div>
+          </section>
+
+        </div>
+
+        <!-- Right Column (5 cols): Sticky Order Summary -->
+        <aside class="lg:col-span-5 lg:sticky lg:top-24 rounded-lg border border-light-outline-variant bg-light-surface-container-low p-gutter-lg flex flex-col gap-gutter-md">
+          <h2 class="font-headline text-headline-sm text-light-on-surface">Order Summary</h2>
+
+          <!-- Discount & Coupon Entry -->
+          <form id="coupon-form" class="flex items-center gap-gutter-xs">
+            <label for="coupon-input" class="sr-only">Discount or coupon code</label>
+            <input id="coupon-input" type="text" placeholder="Coupon code (try OGS15)" class="flex-1 rounded border border-light-outline-variant bg-light-surface px-3 py-2 font-mono text-mono-sm text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-0">
+            <button type="submit" class="px-gutter-md py-2 rounded border border-light-primary bg-light-surface text-light-primary font-label text-label-md hover:bg-light-surface-container transition-colors cursor-pointer">
+              Apply
+            </button>
+          </form>
+          <p id="coupon-status" hidden class="font-body text-body-sm text-success">Coupon OGS15 applied (15% off subtotal).</p>
+
+          <!-- Totals Breakdown -->
+          <dl class="space-y-2.5 border-t border-light-outline-variant pt-gutter-md font-body text-body-md">
+            <div class="flex justify-between">
+              <dt class="text-light-on-surface-variant">Subtotal</dt>
+              <dd id="summary-subtotal" class="font-semibold text-light-on-surface tabular-nums">$272.00</dd>
+            </div>
+            <div class="flex justify-between">
+              <dt class="text-light-on-surface-variant">Shipping (Physical)</dt>
+              <dd id="summary-shipping" class="font-semibold text-light-on-surface tabular-nums">$12.00</dd>
+            </div>
+            <div id="discount-row" hidden class="flex justify-between text-success">
+              <dt>Discount (OGS15)</dt>
+              <dd id="summary-discount" class="font-semibold tabular-nums">-$0.00</dd>
+            </div>
+            <div class="flex justify-between">
+              <dt class="text-light-on-surface-variant">Estimated Duties &amp; Tax</dt>
+              <dd id="summary-tax" class="font-semibold text-light-on-surface tabular-nums">$14.20</dd>
+            </div>
+            <div class="flex justify-between border-t border-light-outline-variant pt-gutter-sm">
+              <dt class="font-headline text-title-lg text-light-on-surface">Total (Displayed)</dt>
+              <dd id="summary-total" class="font-headline text-headline-sm text-light-primary tabular-nums">$298.20</dd>
+            </div>
+          </dl>
+
+          <!-- Displayed vs Gateway Settlement Currency Notice -->
+          <div class="rounded-md bg-light-surface border border-light-outline-variant p-3 space-y-1">
+            <div class="flex items-center justify-between font-label text-label-md">
+              <span class="text-light-on-surface-variant">Displayed Currency</span>
+              <span id="displayed-currency-label" class="text-light-on-surface">USD ($)</span>
+            </div>
+            <div class="flex items-center justify-between font-label text-label-md">
+              <span class="text-light-on-surface-variant">Gateway Settlement</span>
+              <span id="gateway-currency-label" class="text-light-primary font-mono text-mono-sm">USD ($) — $298.20</span>
+            </div>
+            <p class="font-body text-body-sm text-light-on-surface-variant pt-1">
+              Your selected payment gateway processes the final charge in the settlement currency shown above.
+            </p>
+          </div>
+
+          <button id="place-order-btn" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-lg py-3 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change cursor-pointer">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">lock</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Complete Order</span>
+          </button>
+
+          <p class="font-body text-body-sm text-light-on-surface-variant text-center">
+            Protected by OGS Market Buyer Guarantee &amp; verified refund approval.
+          </p>
+        </aside>
+
+      </div>
+
+      <!-- VIEW 2: ORDER CONFIRMATION -->
+      <section id="order-confirmation-view" hidden class="max-w-3xl mx-auto rounded-xl border border-light-outline-variant bg-light-surface-container-low p-gutter-lg lg:p-gutter-xl">
+        <div class="flex items-center gap-gutter-md mb-gutter-lg">
+          <div class="w-12 h-12 rounded-full bg-success-container text-on-success-container flex items-center justify-center shrink-0">
+            <span class="material-symbols-outlined text-headline-md" aria-hidden="true">check_circle</span>
+          </div>
+          <div>
+            <span class="font-label text-label-md text-success">Order Confirmed</span>
+            <h2 class="font-headline text-headline-md text-light-on-surface">Thank you for shopping with OGS Market</h2>
+            <p class="font-body text-body-md text-light-on-surface-variant">Order Reference: <span class="font-mono text-mono-sm text-light-on-surface">OGS-2026-84921</span></p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-md mb-gutter-lg">
+          <div class="rounded-md bg-light-surface border border-light-outline-variant p-gutter-md">
+            <p class="font-label text-label-md text-light-primary mb-1">Physical Shipment</p>
+            <p class="font-body text-body-sm text-light-on-surface-variant">Studio Wireless ANC Headphones queued for dispatch. Tracking number will appear in Order History.</p>
+          </div>
+          <div class="rounded-md bg-light-surface border border-light-outline-variant p-gutter-md">
+            <p class="font-label text-label-md text-light-primary mb-1">Digital Library</p>
+            <p class="font-body text-body-sm text-light-on-surface-variant">Business &amp; Finance Notion Kit is unlocked in your secure Customer Download Library.</p>
+          </div>
+          <div class="rounded-md bg-light-surface border border-light-outline-variant p-gutter-md">
+            <p class="font-label text-label-md text-light-primary mb-1">Subscription Activation</p>
+            <p class="font-body text-body-sm text-light-on-surface-variant">Canva Pro Annual Seat invite sent. Expiry tracked until 17 Dec 2027.</p>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-gutter-md">
+          <a href="../home/OGSMarketHomepage.html" class="inline-flex items-center justify-center px-gutter-lg py-2.5 rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors">
+            Continue Shopping
+          </a>
+          <button id="back-to-checkout-btn" type="button" class="inline-flex items-center justify-center px-gutter-lg py-2.5 rounded border border-light-outline-variant bg-light-surface text-light-on-surface font-label text-label-lg hover:bg-light-surface-container cursor-pointer">
+            Review Order Details
+          </button>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <script data-stitch-original-script="cc7450abb79e4b86===../../images/prod_watch.jpg">
+    (function () {
+      const currencyConfig = {
+        USD: { symbol: '$', rate: 1, label: 'USD ($)' },
+        GBP: { symbol: '£', rate: 0.79, label: 'GBP (£)' },
+        CAD: { symbol: 'CA$', rate: 1.38, label: 'CAD ($)' },
+        NGN: { symbol: '₦', rate: 1620, label: 'NGN (₦)' },
+        GHS: { symbol: 'GH₵', rate: 15.4, label: 'GHS (GH₵)' }
+      };
+
+      let activeCurrency = 'USD';
+      let gatewayCurrency = 'USD';
+      let discountRate = 0;
+
+      const currencySelect = document.getElementById('checkout-currency-select');
+      const deliveryCountry = document.getElementById('delivery-country');
+
+      function formatAmount(usd, code) {
+        const cfg = currencyConfig[code] || currencyConfig.USD;
+        const val = usd * cfg.rate;
+        if (code === 'NGN') {
+          return cfg.symbol + Math.round(val).toLocaleString('en-US');
+        }
+        return cfg.symbol + val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      }
+
+      function recalculate() {
+        const items = document.querySelectorAll('.cart-item');
+        let subtotalUsd = 0;
+        let totalQty = 0;
+
+        items.forEach(function (item) {
+          const unit = parseFloat(item.getAttribute('data-unit-usd') || '0');
+          const qty = parseInt(item.getAttribute('data-qty') || '1', 10);
+          totalQty += qty;
+          const line = unit * qty;
+          subtotalUsd += line;
+          const priceEl = item.querySelector('.item-line-price');
+          if (priceEl) priceEl.textContent = formatAmount(line, activeCurrency);
+        });
+
+        document.querySelectorAll('.saved-price').forEach(function (el) {
+          const usd = parseFloat(el.getAttribute('data-usd') || '0');
+          el.textContent = formatAmount(usd, activeCurrency);
+        });
+
+        document.querySelectorAll('.ship-price').forEach(function (el) {
+          const usd = parseFloat(el.getAttribute('data-usd') || '0');
+          el.textContent = formatAmount(usd, activeCurrency);
+        });
+
+        const selectedShip = document.querySelector('input[name="shipping-option"]:checked');
+        const shippingUsd = items.length > 0 && selectedShip ? parseFloat(selectedShip.value) : 0;
+        const discountUsd = subtotalUsd * discountRate;
+        const taxUsd = (subtotalUsd - discountUsd) * 0.05;
+        const totalUsd = Math.max(0, subtotalUsd - discountUsd + shippingUsd + taxUsd);
+
+        document.getElementById('cart-item-count').textContent = String(totalQty);
+        document.getElementById('summary-subtotal').textContent = formatAmount(subtotalUsd, activeCurrency);
+        document.getElementById('summary-shipping').textContent = formatAmount(shippingUsd, activeCurrency);
+        document.getElementById('summary-tax').textContent = formatAmount(taxUsd, activeCurrency);
+        document.getElementById('summary-total').textContent = formatAmount(totalUsd, activeCurrency);
+
+        const discountRow = document.getElementById('discount-row');
+        if (discountRate > 0) {
+          discountRow.hidden = false;
+          document.getElementById('summary-discount').textContent = '-' + formatAmount(discountUsd, activeCurrency);
+        } else {
+          discountRow.hidden = true;
+        }
+
+        document.getElementById('displayed-currency-label').textContent = currencyConfig[activeCurrency].label;
+        document.getElementById('gateway-currency-label').textContent =
+          currencyConfig[gatewayCurrency].label + ' — ' + formatAmount(totalUsd, gatewayCurrency);
+      }
+
+      if (currencySelect) {
+        currencySelect.addEventListener('change', function (e) {
+          activeCurrency = e.target.value;
+          if (deliveryCountry) deliveryCountry.value = activeCurrency;
+          recalculate();
+        });
+      }
+
+      document.querySelectorAll('input[name="shipping-option"]').forEach(function (radio) {
+        radio.addEventListener('change', recalculate);
+      });
+
+      document.querySelectorAll('input[name="payment-method"]').forEach(function (radio) {
+        radio.addEventListener('change', function (e) {
+          gatewayCurrency = e.target.value;
+          recalculate();
+        });
+      });
+
+      // Quantity and remove handlers
+      function bindCartRow(row) {
+        const dec = row.querySelector('.qty-dec');
+        const inc = row.querySelector('.qty-inc');
+        const valEl = row.querySelector('.qty-val');
+        const rem = row.querySelector('.remove-item-btn');
+        const save = row.querySelector('.save-later-btn');
+
+        if (dec && valEl) {
+          dec.addEventListener('click', function () {
+            const q = Math.max(1, parseInt(row.getAttribute('data-qty') || '1', 10) - 1);
+            row.setAttribute('data-qty', String(q));
+            valEl.textContent = String(q);
+            recalculate();
+          });
+        }
+        if (inc && valEl) {
+          inc.addEventListener('click', function () {
+            const q = parseInt(row.getAttribute('data-qty') || '1', 10) + 1;
+            row.setAttribute('data-qty', String(q));
+            valEl.textContent = String(q);
+            recalculate();
+          });
+        }
+        if (rem) {
+          rem.addEventListener('click', function () {
+            row.remove();
+            recalculate();
+          });
+        }
+        if (save) {
+          save.addEventListener('click', function () {
+            row.remove();
+            const savedCountEl = document.getElementById('saved-count');
+            if (savedCountEl) savedCountEl.textContent = String(parseInt(savedCountEl.textContent, 10) + 1);
+            recalculate();
+          });
+        }
+      }
+
+      document.querySelectorAll('.cart-item').forEach(bindCartRow);
+
+      document.querySelectorAll('.move-to-cart-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const savedItem = btn.closest('.saved-item');
+          if (!savedItem) return;
+          const usd = savedItem.getAttribute('data-unit-usd');
+          const name = savedItem.getAttribute('data-name');
+          const cartList = document.getElementById('cart-items-list');
+          const article = document.createElement('article');
+          article.className = 'cart-item py-gutter-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-gutter-md';
+          article.setAttribute('data-unit-usd', usd);
+          article.setAttribute('data-qty', '1');
+          article.innerHTML =
+            '<div class="flex items-start gap-gutter-md">' +
+              '<img src="https://lh3.googleusercontent.com/aida/ALJJyrBAdPQR0n7VbID4C1vrK6NxXXnnzUtFMgs0IA-w5DsUUIqM-U6ZKUIDE9_bCAZKGjZEMEa3-chnFoSQMonSS3HrIB2LkzkXqWnw1RUKbiD5wTHXT4l8m0qmeQOt7LIOyCX8gSEbvszQhPv-WmnWpjsN9tLn2350ySPLP0brMNrp2X6uyKuD51-o1UeuPPTis7X4v4tEC31m4XKISLOGOCG353Fs-jwZW98c1maXVnzDHFcjDw" alt="' + name + '" class="w-20 h-20 rounded object-cover border border-light-outline-variant shrink-0">' +
+              '<div>' +
+                '<span class="inline-block px-2 py-0.5 rounded-full bg-light-surface-variant text-light-on-surface-variant font-label text-label-sm mb-1">Physical • Watches</span>' +
+                '<h3 class="font-title text-title-md text-light-on-surface">' + name + '</h3>' +
+                '<p class="font-body text-body-sm text-light-on-surface-variant">Ships in 2–4 days</p>' +
+              '</div>' +
+            '</div>' +
+            '<div class="flex sm:flex-col items-center sm:items-end justify-between w-full sm:w-auto gap-gutter-sm">' +
+              '<span class="item-line-price font-title text-title-lg text-light-on-surface tabular-nums"></span>' +
+            '</div>';
+          cartList.appendChild(article);
+          savedItem.remove();
+          const savedCountEl = document.getElementById('saved-count');
+          if (savedCountEl) savedCountEl.textContent = String(Math.max(0, parseInt(savedCountEl.textContent, 10) - 1));
+          recalculate();
+        });
+      });
+
+      // Guest vs Registered toggle
+      const regBtn = document.getElementById('mode-registered-btn');
+      const guestBtn = document.getElementById('mode-guest-btn');
+      const regPanel = document.getElementById('registered-panel');
+      const guestPanel = document.getElementById('guest-panel');
+
+      if (regBtn && guestBtn) {
+        regBtn.addEventListener('click', function () {
+          regBtn.setAttribute('aria-pressed', 'true');
+          guestBtn.setAttribute('aria-pressed', 'false');
+          regBtn.className = 'py-2 px-3 rounded bg-light-surface text-light-primary shadow-sm font-label text-label-lg cursor-pointer transition-colors';
+          guestBtn.className = 'py-2 px-3 rounded text-light-on-surface-variant hover:text-light-on-surface font-label text-label-lg cursor-pointer transition-colors';
+          regPanel.hidden = false;
+          guestPanel.hidden = true;
+        });
+
+        guestBtn.addEventListener('click', function () {
+          guestBtn.setAttribute('aria-pressed', 'true');
+          regBtn.setAttribute('aria-pressed', 'false');
+          guestBtn.className = 'py-2 px-3 rounded bg-light-surface text-light-primary shadow-sm font-label text-label-lg cursor-pointer transition-colors';
+          regBtn.className = 'py-2 px-3 rounded text-light-on-surface-variant hover:text-light-on-surface font-label text-label-lg cursor-pointer transition-colors';
+          guestPanel.hidden = false;
+          regPanel.hidden = true;
+        });
+      }
+
+      // Coupon
+      const couponForm = document.getElementById('coupon-form');
+      const couponInput = document.getElementById('coupon-input');
+      const couponStatus = document.getElementById('coupon-status');
+      if (couponForm) {
+        couponForm.addEventListener('submit', function (e) {
+          e.preventDefault();
+          const code = (couponInput.value || '').trim().toUpperCase();
+          if (code === 'OGS15') {
+            discountRate = 0.15;
+            couponStatus.textContent = 'Coupon OGS15 applied (15% off subtotal).';
+            couponStatus.className = 'font-body text-body-sm text-success';
+            couponStatus.hidden = false;
+          } else {
+            discountRate = 0;
+            couponStatus.textContent = 'Try OGS15 for 15% off.';
+            couponStatus.className = 'font-body text-body-sm text-light-error';
+            couponStatus.hidden = false;
+          }
+          recalculate();
+        });
+      }
+
+      // Order Confirmation toggle
+      const placeOrderBtn = document.getElementById('place-order-btn');
+      const mainView = document.getElementById('checkout-main-view');
+      const confirmView = document.getElementById('order-confirmation-view');
+      const backBtn = document.getElementById('back-to-checkout-btn');
+      const step1 = document.getElementById('step-pill-1');
+      const step2 = document.getElementById('step-pill-2');
+
+      if (placeOrderBtn && mainView && confirmView) {
+        placeOrderBtn.addEventListener('click', function () {
+          mainView.hidden = true;
+          confirmView.hidden = false;
+          step1.className = 'px-3 py-1 rounded-full bg-light-surface-container text-light-on-surface-variant font-label text-label-md';
+          step2.className = 'px-3 py-1 rounded-full bg-light-primary text-light-on-primary font-label text-label-md';
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+      }
+
+      if (backBtn && mainView && confirmView) {
+        backBtn.addEventListener('click', function () {
+          confirmView.hidden = true;
+          mainView.hidden = false;
+          step1.className = 'px-3 py-1 rounded-full bg-light-primary text-light-on-primary font-label text-label-md';
+          step2.className = 'px-3 py-1 rounded-full bg-light-surface-container text-light-on-surface-variant font-label text-label-md';
+        });
+      }
+
+      recalculate();
+    })();
+  </script>
+
+
+</body></html>

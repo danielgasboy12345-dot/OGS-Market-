@@ -1,0 +1,466 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Marketplace product across Physical, Digital, and Subscription divisions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "division": { "type": "string", "enum": ["physical", "digital", "subscription"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "subcategory": { "type": "string", "maxLength": 64 },
+        "brand": { "type": "string", "maxLength": 64 },
+        "inventorySource": { "type": "string", "enum": ["sample", "supplier", "owned"] },
+        "priceUsd": { "type": "number" },
+        "costUsd": { "type": "number" },
+        "markupLabel": { "type": "string", "maxLength": 32 },
+        "rating": { "type": "number" },
+        "reviewsCount": { "type": "number" },
+        "badge": { "type": "string", "maxLength": 40 },
+        "availabilityLabel": { "type": "string", "maxLength": 48 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "description": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["published", "active", "draft", "hidden"] },
+        "stockCount": { "type": "number" },
+        "supplierId": { "type": "string", "maxLength": 64 },
+        "supplierProductId": { "type": "string", "maxLength": 80 },
+        "lastStockSyncAt": { "type": "string", "maxLength": 48 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "division", "category", "priceUsd", "costUsd", "status", "createdAt", "updatedAt"]
+    },
+    "ProductReview": {
+      "title": "ProductReview",
+      "description": "Customer product review and rating.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "rating": { "type": "number" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "comment": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "verifiedPurchase": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["published", "held"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "productId", "userId", "authorName", "rating", "title", "comment", "verifiedPurchase", "status", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Marketplace category and subcategory configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "division": { "type": "string", "enum": ["physical", "digital", "subscription"] },
+        "icon": { "type": "string", "maxLength": 48 },
+        "subcategories": { "type": "array", "maxLength": 20 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "division", "active", "createdAt", "updatedAt"]
+    },
+    "MarketplaceConfig": {
+      "title": "MarketplaceConfig",
+      "description": "Active country/market configuration managed by Super Admin.",
+      "type": "object",
+      "properties": {
+        "NGN": { "type": "boolean" },
+        "GBP": { "type": "boolean" },
+        "USD": { "type": "boolean" },
+        "CAD": { "type": "boolean" },
+        "GHS": { "type": "boolean" },
+        "promoBannerEnabled": { "type": "boolean" },
+        "promoBannerCode": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["NGN", "GBP", "USD", "CAD", "GHS", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable Super Administrator action audit entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "target": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "details": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorEmail", "action", "target", "details", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private customer profile and preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "phoneVerified": { "type": "boolean" },
+        "countryOfResidence": { "type": "string", "maxLength": 80 },
+        "stateRegion": { "type": "string", "maxLength": 80 },
+        "gender": { "type": "string", "enum": ["Male", "Female", "Prefer not to say"] },
+        "referralSource": { "type": "string", "enum": ["Social media", "Friend or family", "Search engine", "Advertisement", "Other"] },
+        "preferredCurrency": { "type": "string", "enum": ["USD", "NGN", "GBP", "CAD", "GHS"] },
+        "notifOrders": { "type": "boolean" },
+        "notifSubs": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "preferredCurrency", "createdAt", "updatedAt"]
+    },
+    "SavedAddress": {
+      "title": "SavedAddress",
+      "description": "Customer saved delivery address.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "country": { "type": "string", "enum": ["USD", "NGN", "GBP", "CAD", "GHS"] },
+        "street": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "postal": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "phone": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "isPrimary": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "label", "country", "street", "city", "postal", "phone", "isPrimary", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Unified physical, digital, and subscription order.",
+      "type": "object",
+      "properties": {
+        "orderRef": { "type": "string", "minLength": 4, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "countryCode": { "type": "string", "enum": ["USD", "NGN", "GBP", "CAD", "GHS"] },
+        "gatewayCurrency": { "type": "string", "enum": ["USD", "NGN", "GBP", "CAD", "GHS"] },
+        "subtotalUsd": { "type": "number" },
+        "shippingUsd": { "type": "number" },
+        "discountUsd": { "type": "number" },
+        "taxUsd": { "type": "number" },
+        "totalUsd": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending_payment", "confirmed", "dispatched", "in_transit", "delivered", "cancelled"] },
+        "paymentStatus": { "type": "string", "enum": ["pending", "processing", "paid", "failed", "cancelled", "refunded", "partially_refunded", "currency_mismatch"] },
+        "paymentProvider": { "type": "string", "enum": ["flutterwave"], "description": "Active gateway only: flutterwave (Nigeria NGN and international). Historical read-only orders may contain legacy provider IDs (paystack, stripe, paypal)." },
+        "transactionRef": { "type": "string", "maxLength": 80 },
+        "displayCurrency": { "type": "string", "enum": ["USD", "NGN", "GBP", "CAD", "GHS"] },
+        "transactionCurrency": { "type": "string", "enum": ["USD", "NGN", "GBP", "CAD", "GHS"] },
+        "transactionAmount": { "type": "number" },
+        "settlementCurrency": { "type": "string", "enum": ["USD", "NGN", "GBP", "CAD", "GHS"] },
+        "fulfilmentState": { "type": "string", "enum": ["locked_unpaid", "awaiting_supplier_fulfilment", "digital_unlocked", "awaiting_subscription_activation", "fulfilled", "cancelled", "refunded"] },
+        "trackingStage": { "type": "string", "enum": ["payment_confirmed", "awaiting_supplier_submission", "order_submitted", "supplier_accepted", "processing", "processing_delayed", "shipped", "in_transit", "customs_processing", "out_for_delivery", "delivered", "delivery_failed", "cancelled", "return_requested", "returned", "refund_processing", "refunded", "failed_fulfilment", "refund_or_return_processing"] },
+        "trackingNumber": { "type": "string", "maxLength": 64 },
+        "carrierName": { "type": "string", "maxLength": 80 },
+        "supplierOrderRef": { "type": "string", "maxLength": 80 },
+        "estimatedDeliveryWindow": { "type": "string", "maxLength": 80 },
+        "shippingAddressSummary": { "type": "string", "maxLength": 280 },
+        "itemTitles": { "type": "array", "maxLength": 25 },
+        "divisions": { "type": "array", "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderRef", "userId", "customerName", "customerEmail", "countryCode", "gatewayCurrency", "subtotalUsd", "shippingUsd", "discountUsd", "taxUsd", "totalUsd", "status", "itemTitles", "divisions", "createdAt", "updatedAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Customer support ticket with Phase 9 AI categorisation, priority, and admin escalation flags.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ticketRef": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "category": { "type": "string", "enum": ["order_shipping", "payment_billing", "digital_delivery", "subscription", "product_quality", "complaint_escalation", "general"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "escalated": { "type": "boolean" },
+        "orderRef": { "type": "string", "maxLength": 40 },
+        "source": { "type": "string", "enum": ["manual", "ai_support"] },
+        "status": { "type": "string", "enum": ["open", "agent_replied", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "ticketRef", "subject", "message", "status", "createdAt", "updatedAt"]
+    },
+    "TicketMessage": {
+      "title": "TicketMessage",
+      "description": "Message inside a customer support ticket conversation.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "senderRole": { "type": "string", "enum": ["customer", "admin"] },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderName", "senderRole", "body", "createdAt"]
+    },
+    "RefundRequest": {
+      "title": "RefundRequest",
+      "description": "Refund request requiring Super Admin approval.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "refundRef": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderRef": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "market": { "type": "string", "enum": ["NG", "UK", "US", "CA", "GH"] },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "amountUsd": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "refundRef", "orderRef", "itemTitle", "customerName", "market", "reason", "amountUsd", "status", "createdAt", "updatedAt"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Promotional discount coupon.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[A-Z0-9_\\-]+$" },
+        "discountPercent": { "type": "number" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "usesCount": { "type": "number" },
+        "maxUses": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "discountPercent", "description", "usesCount", "maxUses", "active", "createdAt", "updatedAt"]
+    },
+    "DigitalProduct": {
+      "title": "DigitalProduct",
+      "description": "Private digital asset metadata, versioning, and delivery policy managed by Super Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "priceUsd": { "type": "number" },
+        "costUsd": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "published", "unpublished", "archived"] },
+        "version": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "fileSizeBytes": { "type": "number" },
+        "storagePath": { "type": "string", "maxLength": 400 },
+        "storageBucket": { "type": "string", "maxLength": 160 },
+        "checksumSha256": { "type": "string", "maxLength": 80 },
+        "maxDownloads": { "type": "number" },
+        "linkTtlMinutes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "category", "priceUsd", "status", "version", "maxDownloads", "linkTtlMinutes", "createdAt", "updatedAt"]
+    },
+    "DigitalDelivery": {
+      "title": "DigitalDelivery",
+      "description": "Payment-gated digital download entitlement and quota record.",
+      "type": "object",
+      "properties": {
+        "deliveryId": { "type": "string", "minLength": 3, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderRef": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "txRef": { "type": "string", "maxLength": 80 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "status": { "type": "string", "enum": ["active", "revoked", "failed"] },
+        "versionGranted": { "type": "string", "maxLength": 32 },
+        "downloadsUsed": { "type": "number" },
+        "maxDownloads": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deliveryId", "orderRef", "userId", "customerEmail", "productId", "productTitle", "status", "downloadsUsed", "maxDownloads", "createdAt", "updatedAt"]
+    },
+    "DigitalDownloadEvent": {
+      "title": "DigitalDownloadEvent",
+      "description": "Append-only digital download access log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deliveryId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "version": { "type": "string", "maxLength": 32 },
+        "outcome": { "type": "string", "enum": ["completed", "blocked_limit", "blocked_expired", "blocked_revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "deliveryId", "userId", "productId", "outcome", "createdAt"]
+    },
+    "SubscriptionProduct": {
+      "title": "SubscriptionProduct",
+      "description": "Authorised digital/SaaS subscription plan metadata and commercial pricing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "supplierId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "durationDays": { "type": "number" },
+        "sellingPriceUsd": { "type": "number" },
+        "supplierCostUsd": { "type": "number" },
+        "estimatedProfitUsd": { "type": "number" },
+        "renewalSupported": { "type": "boolean" },
+        "cancellationSupported": { "type": "boolean" },
+        "availability": { "type": "string", "enum": ["available", "out_of_stock", "paused"] },
+        "published": { "type": "boolean" },
+        "authorisedResaleConfirmed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "category", "supplierId", "durationDays", "sellingPriceUsd", "supplierCostUsd", "renewalSupported", "availability", "published", "authorisedResaleConfirmed", "createdAt", "updatedAt"]
+    },
+    "SubscriptionSupplier": {
+      "title": "SubscriptionSupplier",
+      "description": "Non-secret metadata for authorised subscription fulfilment suppliers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "adapterType": { "type": "string", "enum": ["sandbox_mock", "rest_json"] },
+        "connectionStatus": { "type": "string", "enum": ["untested", "connected_sandbox", "connected_live", "awaiting_credentials", "error"] },
+        "authorisedResaleVerified": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "adapterType", "connectionStatus", "authorisedResaleVerified", "active", "createdAt", "updatedAt"]
+    },
+    "CustomerSubscription": {
+      "title": "CustomerSubscription",
+      "description": "Payment-verified customer subscription record and renewal state.",
+      "type": "object",
+      "properties": {
+        "subscriptionId": { "type": "string", "minLength": 3, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderRef": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "txRef": { "type": "string", "maxLength": 80 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "supplierId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["pending_activation", "active", "expiring_soon", "expired", "failed_activation", "cancelled", "revoked"] },
+        "autoRenewAgreed": { "type": "boolean" },
+        "startDate": { "type": "string", "maxLength": 48 },
+        "expirationDate": { "type": "string", "maxLength": 48 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["subscriptionId", "orderRef", "userId", "customerEmail", "productId", "productTitle", "supplierId", "status", "autoRenewAgreed", "createdAt", "updatedAt"]
+    },
+    "SubscriptionEvent": {
+      "title": "SubscriptionEvent",
+      "description": "Immutable subscription activation, renewal, failure, and revocation event log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subscriptionId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "subscriptionId", "userId", "eventType", "detail", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Super Admin role registry."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Publicly readable OGS Market product catalog."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ProductReview" },
+      "description": "Customer product reviews and ratings."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Marketplace category and subcategory configuration."
+    },
+    "/marketplaceConfig/{configId}": {
+      "schema": { "$ref": "#/entities/MarketplaceConfig" },
+      "description": "Active international countries and campaign flags."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only Super Admin audit logs."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private customer profile and notification preferences."
+    },
+    "/users/{userId}/addresses/{addressId}": {
+      "schema": { "$ref": "#/entities/SavedAddress" },
+      "description": "Customer saved delivery addresses."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders across physical, digital, and subscription divisions."
+    },
+    "/tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Customer support tickets."
+    },
+    "/tickets/{ticketId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/TicketMessage" },
+      "description": "Support conversation history messages."
+    },
+    "/refunds/{refundId}": {
+      "schema": { "$ref": "#/entities/RefundRequest" },
+      "description": "Refund requests awaiting Super Admin approval."
+    },
+    "/coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Marketplace promotional coupon codes."
+    },
+    "/digitalProducts/{productId}": {
+      "schema": { "$ref": "#/entities/DigitalProduct" },
+      "description": "Private digital asset storage metadata and version history managed by Super Admin."
+    },
+    "/digitalDeliveries/{deliveryId}": {
+      "schema": { "$ref": "#/entities/DigitalDelivery" },
+      "description": "Customer digital purchase entitlements and download quotas."
+    },
+    "/digitalDownloadEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/DigitalDownloadEvent" },
+      "description": "Append-only audit log of digital download attempts and completions."
+    },
+    "/subscriptionProducts/{productId}": {
+      "schema": { "$ref": "#/entities/SubscriptionProduct" },
+      "description": "Authorised subscription catalog items managed by Super Admin."
+    },
+    "/subscriptionSuppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/SubscriptionSupplier" },
+      "description": "Public/admin metadata for authorised subscription fulfilment suppliers (credentials never stored here)."
+    },
+    "/subscriptions/{subscriptionId}": {
+      "schema": { "$ref": "#/entities/CustomerSubscription" },
+      "description": "Customer subscription entitlements, status, expiry dates, and renewal preferences."
+    },
+    "/subscriptionEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/SubscriptionEvent" },
+      "description": "Append-only subscription lifecycle and notification audit events."
+    }
+  }
+}

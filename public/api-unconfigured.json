@@ -1,0 +1,5 @@
+{
+  "ok": false,
+  "code": "BACKEND_NOT_CONNECTED",
+  "error": "The OGS Market backend API is not connected to this Netlify deployment yet. Deploy server.ts on a Node runtime and configure the /api/* proxy redirect in netlify.toml."
+}
