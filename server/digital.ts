@@ -377,7 +377,7 @@ function seedBuiltinDigitalPackages(): DigitalProductRecord[] {
       versionHistory: [verEntry],
       createdAt: now,
       updatedAt: now,
-      createdBy: "danielgasboy12345@gmail.com",
+      createdBy: "olamidegraphicstudio@gmail.com",
     };
   });
 }

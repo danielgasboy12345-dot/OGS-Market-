@@ -1350,7 +1350,7 @@ export const INITIAL_AUDIT_LOGS: AuditLogRecord[] = [
   {
     id: 'audit-boot-1',
     actorUid: 'system',
-    actorEmail: 'danielgasboy12345@gmail.com',
+    actorEmail: 'olamidegraphicstudio@gmail.com',
     action: 'POLICY_VERIFIED',
     target: 'firestore.rules',
     details: 'Super Admin RBAC and server-side Firebase ID token verification active.',

@@ -659,7 +659,8 @@ export function evaluateSuperAdminIdentity(
   configuredSuperAdminEmail: string,
 ): { authorized: boolean; source: "custom_claim" | "verified_email" | "denied"; claimsPresent: boolean } {
   const emailVerified = Boolean(decoded.email_verified);
-  const tokenEmail = (decoded.email || "").toLowerCase();
+  const tokenEmail = (decoded.email || "").trim().toLowerCase();
+  const targetEmail = (configuredSuperAdminEmail || "").trim().toLowerCase();
   const hasSuperClaim =
     decoded.superAdmin === true ||
     decoded.role === "super_admin";
@@ -672,7 +673,7 @@ export function evaluateSuperAdminIdentity(
     return { authorized: true, source: "custom_claim", claimsPresent: true };
   }
 
-  if (tokenEmail && tokenEmail === configuredSuperAdminEmail.toLowerCase()) {
+  if (tokenEmail && targetEmail && tokenEmail === targetEmail) {
     return { authorized: true, source: "verified_email", claimsPresent: false };
   }
 

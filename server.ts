@@ -409,8 +409,9 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === "production";
+const DEFAULT_SUPER_ADMIN_EMAIL = "olamidegraphicstudio@gmail.com";
 const SUPER_ADMIN_EMAIL = (
-  process.env.SUPER_ADMIN_EMAIL || "danielgasboy12345@gmail.com"
+  (process.env.SUPER_ADMIN_EMAIL || "").trim() || DEFAULT_SUPER_ADMIN_EMAIL
 ).toLowerCase();
 
 interface FirebaseAppletConfig {
