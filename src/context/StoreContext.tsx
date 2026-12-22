@@ -1010,7 +1010,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       let csrfTok: string | null = null;
       let idTokenForSession: string | null = null;
       try {
-        idTokenForSession = await nextUser.getIdToken();
+        idTokenForSession = await nextUser.getIdToken(true);
       } catch {
         idTokenForSession = null;
       }
@@ -1023,7 +1023,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               'X-Requested-With': 'OGSMarket',
             },
           });
-          if (verifyRes.ok) {
+          const contentType = verifyRes.headers.get('content-type') || '';
+          if (verifyRes.ok && contentType.includes('application/json')) {
             const payload = (await verifyRes.json()) as {
               verified?: boolean;
               role?: string;
@@ -1033,8 +1034,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             adminFlag = Boolean(payload.verified && payload.role === 'super_admin');
             sessionVerifiedFlag = Boolean(adminFlag && payload.sessionVerified);
             csrfTok = sessionVerifiedFlag ? (payload.csrfToken ?? null) : null;
+          } else {
+            console.warn(
+              `[admin-auth] /api/admin/verify-session returned HTTP ${verifyRes.status} (${contentType || 'unknown content-type'}).`,
+            );
           }
-        } catch {
+        } catch (err: unknown) {
+          console.warn(
+            '[admin-auth] Failed contacting /api/admin/verify-session:',
+            err instanceof Error ? err.message : 'network error',
+          );
           adminFlag = false;
           sessionVerifiedFlag = false;
           csrfTok = null;

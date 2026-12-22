@@ -15,13 +15,18 @@ interface FirebaseAppletConfig {
 }
 
 function loadAppletConfig(): FirebaseAppletConfig {
-  try {
-    const cfgPath = path.resolve(__dirname, "..", "firebase-applet-config.json");
-    if (fs.existsSync(cfgPath)) {
-      return JSON.parse(fs.readFileSync(cfgPath, "utf8")) as FirebaseAppletConfig;
+  const candidates = [
+    path.resolve(__dirname, "..", "firebase-applet-config.json"),
+    path.resolve(process.cwd(), "firebase-applet-config.json"),
+  ];
+  for (const cfgPath of candidates) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        return JSON.parse(fs.readFileSync(cfgPath, "utf8")) as FirebaseAppletConfig;
+      }
+    } catch {
+      // Ignore unreadable config candidate and try next path
     }
-  } catch {
-    // Ignore unreadable config during isolated script runs
   }
   return {};
 }
@@ -85,20 +90,45 @@ function recordDurableFailure(message: string): void {
 /**
  * Safely parse FIREBASE_SERVICE_ACCOUNT_JSON without ever logging or returning secret contents.
  */
+function normalizeEscapedNewlines(value: string): string {
+  return value
+    .replace(/\\\\n/g, "\n")
+    .replace(/\\n/g, "\n")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+}
+
 function parseServiceAccountFromEnv(): ParsedServiceAccountResult {
-  const raw = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  let raw = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
   if (!raw || raw.startsWith("MY_")) {
     return {
       ok: false,
-      error: "FIREBASE_SERVICE_ACCOUNT_JSON is not set in server secrets.",
+      error: "FIREBASE_SERVICE_ACCOUNT_JSON is not set in server environment variables.",
     };
+  }
+  // Strip accidental single or double wrapping quotes from env UI copy/paste
+  if (
+    (raw.startsWith("'") && raw.endsWith("'")) ||
+    (raw.startsWith('"') && raw.endsWith('"'))
+  ) {
+    const unwrapped = raw.slice(1, -1).trim();
+    if (unwrapped.startsWith("{") && unwrapped.endsWith("}")) {
+      raw = unwrapped;
+    } else if (raw.startsWith('"') && raw.endsWith('"')) {
+      try {
+        const once = JSON.parse(raw);
+        if (typeof once === "string") raw = once.trim();
+      } catch {
+        // Fall through to standard JSON.parse error below
+      }
+    }
   }
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const projectId = typeof parsed.project_id === "string" ? parsed.project_id.trim() : "";
     const clientEmail = typeof parsed.client_email === "string" ? parsed.client_email.trim() : "";
     const privateKeyRaw = typeof parsed.private_key === "string" ? parsed.private_key : "";
-    const privateKey = privateKeyRaw.replace(/\\n/g, "\n");
+    const privateKey = normalizeEscapedNewlines(privateKeyRaw);
     const credType = typeof parsed.type === "string" ? parsed.type : "";
 
     if (credType && credType !== "service_account") {
@@ -122,10 +152,11 @@ function parseServiceAccountFromEnv(): ParsedServiceAccountResult {
         private_key: privateKey,
       },
     };
-  } catch {
+  } catch (err: unknown) {
+    const reason = err instanceof Error ? err.message : "unknown JSON syntax error";
     return {
       ok: false,
-      error: "FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON.",
+      error: `FIREBASE_SERVICE_ACCOUNT_JSON failed to parse as valid JSON (${reason}). Check for unescaped newlines or wrapping quotes.`,
     };
   }
 }
@@ -158,6 +189,7 @@ export function getDurableFirebaseResources(): {
   const parsed = parseServiceAccountFromEnv();
   if (!parsed.ok || !parsed.account) {
     cachedInitError = parsed.error || "FIREBASE_SERVICE_ACCOUNT_JSON is not configured.";
+    console.error(`[firebase-admin] ${cachedInitError}`);
     return {
       app: null,
       db: null,
@@ -214,6 +246,7 @@ export function getDurableFirebaseResources(): {
   } catch (err: unknown) {
     cachedInitError =
       err instanceof Error ? `Firebase Admin initialization failed: ${err.message}` : "Firebase Admin initialization failed.";
+    console.error(`[firebase-admin] ${cachedInitError}`);
     return {
       app: null,
       db: null,

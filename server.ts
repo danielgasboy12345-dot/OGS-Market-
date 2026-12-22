@@ -418,20 +418,24 @@ interface FirebaseAppletConfig {
 }
 
 function loadFirebaseProjectId(): string | null {
-  try {
-    const raw = fs.readFileSync(
-      path.resolve(__dirname, "firebase-applet-config.json"),
-      "utf8",
-    );
-    const parsed = JSON.parse(raw) as FirebaseAppletConfig;
-    if (
-      parsed.projectId &&
-      parsed.projectId !== "remixed-project-id"
-    ) {
-      return parsed.projectId;
+  const candidates = [
+    path.resolve(__dirname, "firebase-applet-config.json"),
+    path.resolve(process.cwd(), "firebase-applet-config.json"),
+  ];
+  for (const cfgPath of candidates) {
+    try {
+      if (!fs.existsSync(cfgPath)) continue;
+      const raw = fs.readFileSync(cfgPath, "utf8");
+      const parsed = JSON.parse(raw) as FirebaseAppletConfig;
+      if (
+        parsed.projectId &&
+        parsed.projectId !== "remixed-project-id"
+      ) {
+        return parsed.projectId;
+      }
+    } catch {
+      // Ignore missing/unreadable config during boot and try next candidate
     }
-  } catch {
-    // Ignore missing config during boot
   }
   return null;
 }
@@ -440,7 +444,10 @@ const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
 
 function getAdminAuth() {
   const effectiveProjectId = getConfiguredServiceAccountProjectId() || FIREBASE_PROJECT_ID;
-  if (!effectiveProjectId) return null;
+  if (!effectiveProjectId) {
+    console.error("[firebase-admin] Unable to initialize Auth: neither FIREBASE_SERVICE_ACCOUNT_JSON.project_id nor firebase-applet-config.json projectId is available.");
+    return null;
+  }
   const existing = getApps().find((a) => a.name === "[DEFAULT]");
   const adminApp = existing || initializeApp({ projectId: effectiveProjectId });
   return getAuth(adminApp);
@@ -525,7 +532,9 @@ async function requireAdminIdentityOnly(
     }
     req.decodedToken = decoded;
     next();
-  } catch {
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : "unknown verification error";
+    console.error(`[admin-auth] verifyIdToken failed on ${req.path}: ${errMsg}`);
     res.status(401).json({
       code: "INVALID_TOKEN",
       error: "Invalid or expired Firebase ID token. Please sign in again.",
@@ -635,7 +644,22 @@ interface SupportOrderContext {
   divisions?: string[];
 }
 
-async function startServer() {
+function registerSafeErrorHandler(targetApp: express.Express) {
+  // Global safe error handler — never expose internal stack traces to clients
+  targetApp.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    const message = err instanceof Error ? err.message : "Unexpected server error";
+    console.error(`[SERVER_ERROR] ${req.method} ${req.path}:`, message);
+    recordServerError(req.path, 500, message);
+    if (res.headersSent) return;
+    res.status(500).json({
+      ok: false,
+      error: isProduction ? "An internal server error occurred. Please try again later." : message,
+    });
+  });
+}
+
+export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
+  const { includeErrorHandler = true } = options;
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", true);
@@ -7314,8 +7338,23 @@ async function startServer() {
     res.status(404).json({ ok: false, error: "API endpoint not found." });
   });
 
+  if (includeErrorHandler) {
+    registerSafeErrorHandler(app);
+  }
+
+  return app;
+}
+
+// Exported Express app for serverless deployment (Vercel /api/index.ts)
+export const app = createApiApp({ includeErrorHandler: true });
+export default app;
+
+async function startServer() {
+  const serverApp = createApiApp({ includeErrorHandler: false });
+
   if (!isProduction) {
-    const vitePromise = import("vite")
+    const vitePkg = "vite";
+    const vitePromise = import(/* @vite-ignore */ vitePkg)
       .then(({ createServer: createViteServer }) =>
         createViteServer({
           server: { middlewareMode: true, hmr: false },
@@ -7327,7 +7366,7 @@ async function startServer() {
         throw err;
       });
 
-    app.use(async (req: Request, res: Response, next: NextFunction) => {
+    serverApp.use(async (req: Request, res: Response, next: NextFunction) => {
       try {
         const vite = await vitePromise;
         vite.middlewares(req, res, next);
@@ -7338,26 +7377,16 @@ async function startServer() {
   } else {
     const distPath = path.resolve(__dirname, "dist");
     if (fs.existsSync(distPath)) {
-      app.use(express.static(distPath));
-      app.get("*", (_req: Request, res: Response) => {
+      serverApp.use(express.static(distPath));
+      serverApp.get("*", (_req: Request, res: Response) => {
         res.sendFile(path.join(distPath, "index.html"));
       });
     }
   }
 
-  // Global safe error handler — never expose internal stack traces to clients
-  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
-    const message = err instanceof Error ? err.message : "Unexpected server error";
-    console.error(`[SERVER_ERROR] ${req.method} ${req.path}:`, message);
-    recordServerError(req.path, 500, message);
-    if (res.headersSent) return;
-    res.status(500).json({
-      ok: false,
-      error: isProduction ? "An internal server error occurred. Please try again later." : message,
-    });
-  });
+  registerSafeErrorHandler(serverApp);
 
-  app.listen(PORT, "0.0.0.0", () => {
+  serverApp.listen(PORT, "0.0.0.0", () => {
     startAutomationScheduler();
     const durableStatus = getDurableBackendStatus();
     if (durableStatus.configured) {
@@ -7378,7 +7407,21 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error("Fatal error starting OGS Market server:", err);
-  process.exit(1);
-});
+const isServerlessRuntime = Boolean(
+  process.env.VERCEL ||
+    process.env.VERCEL_ENV ||
+    process.env.NETLIFY ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME ||
+    process.env.LAMBDA_TASK_ROOT,
+);
+const isDirectEntrypoint =
+  !isServerlessRuntime &&
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectEntrypoint) {
+  startServer().catch((err) => {
+    console.error("Fatal error starting OGS Market server:", err);
+    process.exit(1);
+  });
+}
