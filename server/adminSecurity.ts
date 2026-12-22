@@ -36,6 +36,10 @@ function getPinPepper(): string {
   if (configured.length >= 16 && !configured.startsWith("MY_")) {
     return configured;
   }
+  const serverSecret = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (serverSecret.length >= 32 && !serverSecret.startsWith("MY_")) {
+    return crypto.createHash("sha256").update(`ogs-pin-pepper:${serverSecret}`).digest("hex");
+  }
   return EPHEMERAL_PEPPER;
 }
 
@@ -43,6 +47,10 @@ function getEncryptionKey(): Buffer {
   const configured = (process.env.ADMIN_SECURITY_SECRET || process.env.ADMIN_PIN_PEPPER || "").trim();
   if (configured.length >= 16 && !configured.startsWith("MY_")) {
     return crypto.createHash("sha256").update(`ogs-enc:${configured}`).digest();
+  }
+  const serverSecret = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (serverSecret.length >= 32 && !serverSecret.startsWith("MY_")) {
+    return crypto.createHash("sha256").update(`ogs-enc-sa:${serverSecret}`).digest();
   }
   return EPHEMERAL_ENC_KEY;
 }

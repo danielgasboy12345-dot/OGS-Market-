@@ -285,6 +285,7 @@ import {
   uploadDigitalProductFile,
 } from "./server/digital.ts";
 import {
+  flushPendingDurableWrites,
   getConfiguredServiceAccountProjectId,
   getDurableBackendStatus,
   getDurableFirebaseResources,
@@ -7415,6 +7416,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
 // Exported Express app & durable helpers for serverless deployment (Vercel api/index.ts -> api/_express.mjs)
 export const app = createApiApp({ includeErrorHandler: true });
 export {
+  flushPendingDurableWrites,
   hydrateAllDurableStores,
   isDurableFirestoreReady,
   verifyDurableDatabaseAvailable,

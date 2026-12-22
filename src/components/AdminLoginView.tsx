@@ -68,7 +68,12 @@ export function AdminLoginView() {
       return;
     }
 
-    const token = await getIdToken();
+    let token: string | null = null;
+    try {
+      token = await user.getIdToken(true);
+    } catch {
+      token = await getIdToken();
+    }
     if (!token) {
       setStage('denied');
       setErrorMsg('Unable to obtain a valid Firebase ID token.');
@@ -83,22 +88,42 @@ export function AdminLoginView() {
           'X-Requested-With': 'OGSMarket',
         },
       });
+      const contentType = res.headers.get('content-type') || '';
+      const rawText = await res.text();
+      let parsedBody: Record<string, unknown> | null = null;
+      if (contentType.includes('application/json') || rawText.trim().startsWith('{')) {
+        try {
+          parsedBody = JSON.parse(rawText) as Record<string, unknown>;
+        } catch {
+          parsedBody = null;
+        }
+      }
+
       if (res.status === 401 || res.status === 403) {
         setStatusData(null);
         setAdminSessionState(false, null);
+        const serverCode = typeof parsedBody?.code === 'string' ? parsedBody.code : `HTTP_${res.status}`;
+        const serverMsg =
+          (typeof parsedBody?.message === 'string' && parsedBody.message) ||
+          (typeof parsedBody?.error === 'string' && parsedBody.error) ||
+          `The signed-in account (${user.email || 'Customer'}) is not authorised for Super Administrator access.`;
         setStage('denied');
-        setErrorMsg(
-          `The signed-in account (${user.email || 'Customer'}) is not authorised for Super Administrator access.`,
-        );
+        setErrorMsg(`HTTP ${res.status} (${serverCode}): ${serverMsg}`);
         return;
       }
-      if (!res.ok) {
+      if (!res.ok || !parsedBody) {
+        const serverCode = typeof parsedBody?.code === 'string' ? parsedBody.code : `HTTP_${res.status}`;
+        const serverMsg =
+          (typeof parsedBody?.message === 'string' && parsedBody.message) ||
+          (typeof parsedBody?.error === 'string' && parsedBody.error) ||
+          (typeof parsedBody?.reason === 'string' && parsedBody.reason) ||
+          (rawText ? rawText.slice(0, 240) : 'Empty response received from server.');
         setStage('error');
-        setErrorMsg('Server-side administrator verification could not be completed.');
+        setErrorMsg(`HTTP ${res.status} (${serverCode}): ${serverMsg}`);
         return;
       }
 
-      const data = (await res.json()) as AdminAuthStatusPayload;
+      const data = parsedBody as unknown as AdminAuthStatusPayload;
       setStatusData(data);
       setLockoutSec(data.pinLockout?.locked ? data.pinLockout.retryAfterSeconds : 0);
       setNeedsMfaStep(Boolean(data.mfaRequiredForThisLogin));
@@ -112,9 +137,10 @@ export function AdminLoginView() {
       setAdminSessionState(false, null);
       setStage(data.pinConfigured ? 'pin_unlock' : 'pin_setup');
       setErrorMsg(null);
-    } catch {
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : 'Network or JSON parsing failure.';
       setStage('error');
-      setErrorMsg('Unable to reach the verification server. Please try again.');
+      setErrorMsg(`Verification request failed: ${detail}`);
     }
   }, [authReady, user, getIdToken, navigate, setAdminSessionState]);
 

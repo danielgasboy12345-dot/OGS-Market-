@@ -2,6 +2,7 @@ import type { Express } from "express";
 
 declare module "./_express.mjs" {
   export const app: Express;
+  export function flushPendingDurableWrites(): Promise<void>;
   export function hydrateAllDurableStores(): Promise<{ hydrated: number; keys?: string[] }>;
   export function isDurableFirestoreReady(): boolean;
   export function verifyDurableDatabaseAvailable(): Promise<{ ok: boolean; reason?: string }>;

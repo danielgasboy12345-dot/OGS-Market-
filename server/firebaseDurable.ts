@@ -443,6 +443,18 @@ export function scheduleDurableStoreSave(storeKey: string, payload: unknown): vo
   pendingStoreWrites.set(storeKey, { timer, data: payload });
 }
 
+export async function flushPendingDurableWrites(): Promise<void> {
+  if (!isDurableFirestoreReady() || pendingStoreWrites.size === 0) return;
+  const entries = Array.from(pendingStoreWrites.entries());
+  pendingStoreWrites.clear();
+  await Promise.allSettled(
+    entries.map(([storeKey, entry]) => {
+      clearTimeout(entry.timer);
+      return persistDurableStoreSnapshotNow(storeKey, entry.data);
+    }),
+  );
+}
+
 export async function persistDurableStoreSnapshotNow(storeKey: string, payload: unknown): Promise<boolean> {
   const { db } = getDurableFirebaseResources();
   if (!db) return false;

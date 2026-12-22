@@ -92,7 +92,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   }
 
   try {
-    return await new Promise<void>((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       const onFinish = () => {
         res.off("close", onFinish);
         res.off("finish", onFinish);
@@ -108,6 +108,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         reject(syncErr);
       }
     });
+    await bundle.flushPendingDurableWrites();
+    return;
   } catch (err: unknown) {
     const reason = err instanceof Error ? err.message : "Unhandled API invocation error.";
     console.error(`[vercel-api] Unhandled request error: ${reason}`);
