@@ -1043,6 +1043,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             adminFlag = Boolean(payload.verified && payload.role === 'super_admin');
             sessionVerifiedFlag = Boolean(adminFlag && payload.sessionVerified);
             csrfTok = sessionVerifiedFlag ? (payload.csrfToken ?? null) : null;
+            if (adminFlag) {
+              try {
+                for (const key of ['ogs_is_admin', 'ogs_admin_verified', 'isAdmin']) {
+                  localStorage.removeItem(key);
+                  sessionStorage.removeItem(key);
+                }
+              } catch {
+                // Ignore storage access errors in restricted browsing contexts
+              }
+            }
             console.log('[admin-debug] /api/admin/verify-session succeeded', {
               status: verifyRes.status,
               contentType,

@@ -12,7 +12,7 @@ service firebase.storage {
         && (
           request.auth.token.superAdmin == true ||
           request.auth.token.role == 'super_admin' ||
-          request.auth.token.email == 'danielgasboy12345@gmail.com'
+          request.auth.token.email == 'olamidegraphicstudio@gmail.com'
         );
     }
 

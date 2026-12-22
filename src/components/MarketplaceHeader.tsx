@@ -54,6 +54,12 @@ export function MarketplaceHeader({
     signOutUser,
   } = useStore();
 
+  const isOwnerAdminFallback = Boolean(
+    user?.emailVerified &&
+      user?.email?.trim().toLowerCase() === 'olamidegraphicstudio@gmail.com',
+  );
+  const showAdminConsoleEntry = Boolean(user && (isAdmin || isOwnerAdminFallback));
+
   const [localQuery, setLocalQuery] = useState(controlledQuery ?? '');
   const [searchScope, setSearchScope] = useState<string>('all');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -326,7 +332,7 @@ export function MarketplaceHeader({
 
           {/* 2, 3, 4: Install PWA, Country/Currency beside Cart + Far-Right Navigation Menu Button */}
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            {user && isAdmin && (
+            {showAdminConsoleEntry && (
               <button
                 type="button"
                 onClick={() => navigate(adminSessionVerified ? 'admin' : 'admin-login')}
@@ -857,8 +863,8 @@ export function MarketplaceHeader({
                   />
                 )}
 
-                {/* Authorised Super Admin Console ONLY (verified server-side via /api/admin/verify-session) */}
-                {user && isAdmin && (
+                {/* Authorised Super Admin Console (UI fallback for verified owner email; backend & PIN/MFA enforced) */}
+                {showAdminConsoleEntry && (
                   <div className="pt-2 mt-2 border-t border-light-outline-variant">
                     <DrawerItem
                       icon="admin_panel_settings"

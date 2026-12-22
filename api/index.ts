@@ -80,7 +80,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   } catch (err: unknown) {
     const reason =
       err instanceof Error ? err.message : "Serverless API bundle failed to initialize.";
-    return sendJsonError(res, 500, "FIREBASE_ADMIN_INIT_FAILED", reason);
+    return sendJsonError(res, 503, "FIREBASE_ADMIN_INIT_FAILED", reason);
   }
 
   try {
