@@ -4,7 +4,7 @@
   "framework": "vite",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "firebase-applet-config.json",
+      "includeFiles": "{firebase-applet-config.json,api/_express.mjs}",
       "maxDuration": 30
     }
   },

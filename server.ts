@@ -287,7 +287,10 @@ import {
 import {
   getConfiguredServiceAccountProjectId,
   getDurableBackendStatus,
+  getDurableFirebaseResources,
+  getDurableInitError,
   hydrateAllDurableStores,
+  isDurableFirestoreReady,
   recordOrderCancellationRequest,
   verifyDurableDatabaseAvailable,
 } from "./server/firebaseDurable.ts";
@@ -404,7 +407,10 @@ import {
   verifyCustomerPin,
 } from "./server/customerSecurity.ts";
 
-const __filename = fileURLToPath(import.meta.url);
+const __filename =
+  typeof import.meta !== "undefined" && import.meta.url
+    ? fileURLToPath(import.meta.url)
+    : path.resolve(process.cwd(), "server.ts");
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
@@ -443,15 +449,32 @@ function loadFirebaseProjectId(): string | null {
 
 const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
 
-function getAdminAuth() {
-  const effectiveProjectId = getConfiguredServiceAccountProjectId() || FIREBASE_PROJECT_ID;
-  if (!effectiveProjectId) {
-    console.error("[firebase-admin] Unable to initialize Auth: neither FIREBASE_SERVICE_ACCOUNT_JSON.project_id nor firebase-applet-config.json projectId is available.");
-    return null;
+function getAdminAuth(): ReturnType<typeof getAuth> | null {
+  return getAdminAuthSafe().auth;
+}
+
+function getAdminAuthSafe(): { auth: ReturnType<typeof getAuth> | null; error: string | null } {
+  try {
+    const durable = getDurableFirebaseResources();
+    if (durable.ready && durable.app) {
+      return { auth: getAuth(durable.app), error: null };
+    }
+    const effectiveProjectId = getConfiguredServiceAccountProjectId() || FIREBASE_PROJECT_ID;
+    if (!effectiveProjectId) {
+      const msg =
+        getDurableInitError() ||
+        "Neither FIREBASE_SERVICE_ACCOUNT_JSON.project_id nor firebase-applet-config.json projectId is available.";
+      console.error(`[firebase-admin] Unable to initialize Auth: ${msg}`);
+      return { auth: null, error: msg };
+    }
+    const existing = getApps().find((a) => a.name === "[DEFAULT]");
+    const adminApp = existing || initializeApp({ projectId: effectiveProjectId });
+    return { auth: getAuth(adminApp), error: null };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Firebase Admin Auth initialization failed.";
+    console.error(`[firebase-admin] Auth initialization exception: ${msg}`);
+    return { auth: null, error: msg };
   }
-  const existing = getApps().find((a) => a.name === "[DEFAULT]");
-  const adminApp = existing || initializeApp({ projectId: effectiveProjectId });
-  return getAuth(adminApp);
 }
 
 function getGeminiClient(): GoogleGenAI | null {
@@ -509,13 +532,15 @@ async function requireAdminIdentityOnly(
       reason: "missing_bearer_token",
     });
     res.status(401).json({
+      verified: false,
       code: "AUTH_REQUIRED",
+      message: "Authentication required. Missing Bearer ID token.",
       error: "Authentication required. Missing Bearer ID token.",
     });
     return;
   }
 
-  const adminAuth = getAdminAuth();
+  const { auth: adminAuth, error: adminAuthError } = getAdminAuthSafe();
   if (!adminAuth) {
     console.log("[admin-debug] backend auth check", {
       path: req.path,
@@ -525,7 +550,11 @@ async function requireAdminIdentityOnly(
       reason: "admin_auth_unconfigured",
     });
     res.status(503).json({
-      error: "Firebase project verification is not configured on the server.",
+      verified: false,
+      code: "FIREBASE_ADMIN_INIT_FAILED",
+      error: "FIREBASE_ADMIN_INIT_FAILED",
+      reason: adminAuthError || "Firebase project verification is not configured on the server.",
+      message: adminAuthError || "Firebase project verification is not configured on the server.",
     });
     return;
   }
@@ -552,7 +581,9 @@ async function requireAdminIdentityOnly(
         detail: `Unauthorised account (${decoded.email || decoded.uid}) attempted Super Admin endpoint ${req.path}.`,
       });
       res.status(403).json({
+        verified: false,
         code: "FORBIDDEN_ADMIN_IDENTITY",
+        message: "Forbidden: Verified Super Administrator privileges required.",
         error: "Forbidden: Verified Super Administrator privileges required.",
       });
       return;
@@ -570,7 +601,9 @@ async function requireAdminIdentityOnly(
     });
     console.error(`[admin-auth] verifyIdToken failed on ${req.path}: ${errMsg}`);
     res.status(401).json({
+      verified: false,
       code: "INVALID_TOKEN",
+      message: "Invalid or expired Firebase ID token. Please sign in again.",
       error: "Invalid or expired Firebase ID token. Please sign in again.",
     });
   }
@@ -7379,8 +7412,15 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
   return app;
 }
 
-// Exported Express app for serverless deployment (Vercel /api/index.ts)
+// Exported Express app & durable helpers for serverless deployment (Vercel api/index.ts -> api/_express.mjs)
 export const app = createApiApp({ includeErrorHandler: true });
+export {
+  hydrateAllDurableStores,
+  isDurableFirestoreReady,
+  verifyDurableDatabaseAvailable,
+  getDurableBackendStatus,
+  getDurableInitError,
+};
 export default app;
 
 async function startServer() {

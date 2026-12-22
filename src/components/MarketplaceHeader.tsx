@@ -326,6 +326,20 @@ export function MarketplaceHeader({
 
           {/* 2, 3, 4: Install PWA, Country/Currency beside Cart + Far-Right Navigation Menu Button */}
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            {user && isAdmin && (
+              <button
+                type="button"
+                onClick={() => navigate(adminSessionVerified ? 'admin' : 'admin-login')}
+                aria-label="Open Admin Console"
+                className="hidden sm:inline-flex items-center gap-1.5 h-10 px-3 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md whitespace-nowrap transition-colors duration-150 cursor-pointer shrink-0"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  admin_panel_settings
+                </span>
+                <span className="hidden lg:inline">Admin Console</span>
+                <span className="lg:hidden">Admin</span>
+              </button>
+            )}
             <div className="hidden sm:block">
               <PWAInstallButton compact />
             </div>

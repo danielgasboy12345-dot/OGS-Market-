@@ -5,7 +5,10 @@ import { fileURLToPath } from "node:url";
 import { cert, getApps, initializeApp, type App, type ServiceAccount } from "firebase-admin/app";
 import { getFirestore, type Firestore } from "firebase-admin/firestore";
 
-const __filename = fileURLToPath(import.meta.url);
+const __filename =
+  typeof import.meta !== "undefined" && import.meta.url
+    ? fileURLToPath(import.meta.url)
+    : path.resolve(process.cwd(), "server", "firebaseDurable.ts");
 const __dirname = path.dirname(__filename);
 
 interface FirebaseAppletConfig {
@@ -164,6 +167,10 @@ function parseServiceAccountFromEnv(): ParsedServiceAccountResult {
 export function getConfiguredServiceAccountProjectId(): string | null {
   const parsed = parseServiceAccountFromEnv();
   return parsed.ok && parsed.account?.project_id ? parsed.account.project_id : null;
+}
+
+export function getDurableInitError(): string | null {
+  return cachedInitError;
 }
 
 export function getDurableFirebaseResources(): {
