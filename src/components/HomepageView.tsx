@@ -7,6 +7,7 @@ import {
   HERO_SHOWCASE_URL,
   POPULAR_CATEGORIES,
   SUBSCRIPTION_PLANS,
+  isProductVisibleInMarket,
   suggestCatalogCorrection,
 } from '../data/catalog';
 import type { DivisionType, ProductItem } from '../data/catalog';
@@ -66,7 +67,7 @@ export function HomepageView() {
   const visibleProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return products.filter((p) => {
-      if (p.status === 'hidden') return false;
+      if (!isProductVisibleInMarket(p, currency)) return false;
       if (divisionFilter !== 'all' && p.division !== divisionFilter) return false;
       if (categoryFilter) {
         const catMatch =
@@ -83,19 +84,19 @@ export function HomepageView() {
       }
       return true;
     });
-  }, [products, divisionFilter, categoryFilter, searchQuery]);
+  }, [products, currency, divisionFilter, categoryFilter, searchQuery]);
 
   const spellingSuggestion = useMemo(() => {
     if (!searchQuery.trim() || visibleProducts.length > 0) return null;
-    return suggestCatalogCorrection(searchQuery, products);
-  }, [searchQuery, visibleProducts.length, products]);
+    return suggestCatalogCorrection(searchQuery, products.filter((p) => isProductVisibleInMarket(p, currency)));
+  }, [searchQuery, visibleProducts.length, products, currency]);
 
   const recentProducts = useMemo(() => {
     const list = recentlyViewedIds
       .map((id) => products.find((p) => p.id === id))
-      .filter((p): p is ProductItem => Boolean(p));
+      .filter((p): p is ProductItem => Boolean(p) && isProductVisibleInMarket(p!, currency));
     return list.slice(0, 3);
-  }, [recentlyViewedIds, products]);
+  }, [recentlyViewedIds, products, currency]);
 
   const activeDivisionText = useMemo(() => {
     if (categoryFilter) return categoryFilter;

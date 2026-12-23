@@ -280,21 +280,21 @@ function buildDefaultMarkets(): Record<MarketCode, InternationalMarketConfig> {
 
   return {
     NG: mk(
-      "NG", "NGN", "+234", ["NGN"], "NGN", ["flutterwave"],
+      "NG", "NGN", "+234", ["NGN", "USD", "GBP"], "NGN", ["flutterwave"],
       ["zone-ng-domestic-sandbox"], false, "100001",
       "Nigeria VAT", "FIRS TIN / VAT Number",
       "Tax rate is unconfigured (0%). Confirm applicable FIRS VAT rate, digital services VAT, and invoicing requirements with a licensed Nigerian tax adviser before live launch.",
       ["WELCOME10"],
     ),
     UK: mk(
-      "UK", "GBP", "+44", ["GBP", "USD"], "NGN", ["flutterwave"],
+      "UK", "GBP", "+44", ["NGN", "USD", "GBP"], "NGN", ["flutterwave"],
       ["zone-uk-us-intl-sandbox", "zone-eu-restricted-ng"], true, "SW1A 1AA",
       "UK VAT", "HMRC VAT Registration Number",
       "Tax rate is unconfigured (0%). Confirm HMRC overseas-seller VAT thresholds, DDP/DDU customs obligations, and UK GDPR obligations before live launch.",
       ["WELCOME10"],
     ),
     US: mk(
-      "US", "USD", "+1", ["USD"], "USD", ["flutterwave"],
+      "US", "USD", "+1", ["NGN", "USD", "GBP"], "USD", ["flutterwave"],
       ["zone-uk-us-intl-sandbox", "zone-eu-restricted-ng"], true, "10001",
       "US Sales Tax", "State Sales Tax / EIN",
       "Tax rate is unconfigured (0%). State-by-state economic nexus thresholds apply — consult a US tax professional before charging sales tax.",
@@ -334,7 +334,12 @@ function loadStore(): InternationalStore {
       if (parsed.markets && typeof parsed.markets === "object") {
         for (const code of VALID_MARKET_CODES) {
           if (parsed.markets[code]) {
-            mergedMarkets[code] = { ...fallback.markets[code], ...parsed.markets[code] };
+            mergedMarkets[code] = {
+              ...fallback.markets[code],
+              ...parsed.markets[code],
+              // Multi-currency checkout is unrestricted across all countries.
+              allowedCheckoutCurrencies: ["NGN", "USD", "GBP"],
+            };
           }
         }
       }
@@ -364,6 +369,12 @@ registerDurableHydrator(async () => {
   const snap = await loadDurableStoreSnapshot<Partial<InternationalStore>>("international_store");
   if (!snap || typeof snap !== "object") return;
   Object.assign(store, snap);
+  // Ensure legacy persisted market records never re-impose country-to-currency locks.
+  for (const code of VALID_MARKET_CODES) {
+    if (store.markets[code]) {
+      store.markets[code].allowedCheckoutCurrencies = ["NGN", "USD", "GBP"];
+    }
+  }
 });
 
 function saveStore() {
@@ -580,13 +591,7 @@ export function routeInternationalPayment(params: {
       error: `${m.countryName} is currently paused for new orders.`,
     };
   }
-  if (!m.allowedCheckoutCurrencies.includes(txCurr)) {
-    return {
-      ok: false as const,
-      statusCode: 400,
-      error: `Checkout currency ${txCurr} is not enabled for ${m.countryName}. Allowed: ${m.allowedCheckoutCurrencies.join(", ")}. OGS Market never silently switches your checkout currency.`,
-    };
-  }
+  // Unrestricted multi-currency: allow any enabled Flutterwave currency regardless of buyer country.
 
   const providers = evaluateProviders();
   const eligible = providers
@@ -882,7 +887,7 @@ export function listPublicMarkets() {
         activeForBrowsing: m.activeForBrowsing,
         activeForSandboxCheckout: m.activeForSandboxCheckout,
         preferredDisplayCurrency: m.preferredDisplayCurrency,
-        allowedCheckoutCurrencies: m.allowedCheckoutCurrencies,
+        allowedCheckoutCurrencies: ["NGN", "USD", "GBP"] as CurrencyCode[],
         settlementCurrency: m.settlementCurrency,
         regionsOrStates: m.regionsOrStates,
         postalCodeRequired: m.postalCodeRequired,
@@ -893,7 +898,7 @@ export function listPublicMarkets() {
         availableTestProviders: routingPreview.map((p) => ({
           id: p.id,
           name: p.name,
-          currencies: p.supportedTransactionCurrencies.filter((c) => m.allowedCheckoutCurrencies.includes(c)),
+          currencies: p.supportedTransactionCurrencies,
         })),
         regionalRestrictions: m.regionalRestrictions,
         taxDisclosure: {

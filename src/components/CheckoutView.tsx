@@ -72,6 +72,8 @@ export function CheckoutView() {
     activeMarkets,
     products,
     cart,
+    directCheckoutItem,
+    clearDirectCheckout,
     savedCart,
     updateCartQty,
     removeFromCart,
@@ -144,11 +146,16 @@ export function CheckoutView() {
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
 
-  const totalQty = useMemo(() => cart.reduce((sum, item) => sum + item.qty, 0), [cart]);
-  const hasPhysical = useMemo(() => cart.some((item) => item.division === 'physical'), [cart]);
+  const isDirectCheckout = Boolean(directCheckoutItem);
+  const activeItems = useMemo(
+    () => (directCheckoutItem ? [directCheckoutItem] : cart),
+    [directCheckoutItem, cart],
+  );
+  const totalQty = useMemo(() => activeItems.reduce((sum, item) => sum + item.qty, 0), [activeItems]);
+  const hasPhysical = useMemo(() => activeItems.some((item) => item.division === 'physical'), [activeItems]);
   const physicalItemsPayload = useMemo(
     () =>
-      cart
+      activeItems
         .filter((item) => item.division === 'physical')
         .map((item) => ({
           productId: item.productId,
@@ -157,25 +164,25 @@ export function CheckoutView() {
           division: item.division,
           stockCount: products.find((p) => p.id === item.productId)?.stockCount,
         })),
-    [cart, products],
+    [activeItems, products],
   );
   const digitalItemsPayload = useMemo(
     () =>
-      cart
+      activeItems
         .filter((item) => item.division === 'digital')
         .map((item) => ({
           productId: item.productId,
           title: item.title,
           qty: item.qty,
         })),
-    [cart],
+    [activeItems],
   );
   const subscriptionItemsPayload = useMemo(() => {
     const activeEmail =
       customerMode === 'guest'
         ? guestEmail.trim()
         : user?.email || guestEmail.trim() || '';
-    return cart
+    return activeItems
       .filter((item) => item.division === 'subscription')
       .map((item) => ({
         productId: item.productId,
@@ -183,12 +190,12 @@ export function CheckoutView() {
         qty: item.qty,
         activationEmail: activeEmail || undefined,
       }));
-  }, [cart, customerMode, guestEmail, user]);
-  const hasSubscription = useMemo(() => cart.some((i) => i.division === 'subscription'), [cart]);
+  }, [activeItems, customerMode, guestEmail, user]);
+  const hasSubscription = useMemo(() => activeItems.some((i) => i.division === 'subscription'), [activeItems]);
   const missingCurrencyPriceItems = useMemo(() => {
     if (!managedPricesLoaded) return [];
-    return cart.filter((item) => getProductCurrencyPrice(item.productId, gatewayCurrency) === null);
-  }, [cart, gatewayCurrency, getProductCurrencyPrice, managedPricesLoaded]);
+    return activeItems.filter((item) => getProductCurrencyPrice(item.productId, gatewayCurrency) === null);
+  }, [activeItems, gatewayCurrency, getProductCurrencyPrice, managedPricesLoaded]);
   const isCurrencyPriceBlocked = missingCurrencyPriceItems.length > 0;
   const selectedShippingOption = useMemo(() => {
     if (!hasPhysical || !shippingQuote.available || shippingQuote.methods.length === 0) return null;
@@ -199,11 +206,11 @@ export function CheckoutView() {
   }, [hasPhysical, shippingQuote, selectedShippingMethodId]);
 
   const subtotalUsd = useMemo(
-    () => cart.reduce((sum, item) => sum + item.unitUsd * item.qty, 0),
-    [cart],
+    () => activeItems.reduce((sum, item) => sum + item.unitUsd * item.qty, 0),
+    [activeItems],
   );
   const activeShippingUsd =
-    cart.length > 0 && hasPhysical ? (selectedShippingOption ? selectedShippingOption.feeUsd : 0) : 0;
+    activeItems.length > 0 && hasPhysical ? (selectedShippingOption ? selectedShippingOption.feeUsd : 0) : 0;
   const discountUsd = subtotalUsd * discountRate;
   const taxUsd = Math.max(0, (subtotalUsd - discountUsd) * 0.05);
   const totalUsd = Math.max(0, subtotalUsd - discountUsd + activeShippingUsd + taxUsd);
@@ -287,12 +294,12 @@ export function CheckoutView() {
 
   const cartItemsPricingPayload = useMemo(
     () =>
-      cart.map((c) => ({
+      activeItems.map((c) => ({
         productId: c.productId,
         qty: c.qty,
         division: c.division,
       })),
-    [cart],
+    [activeItems],
   );
 
   useEffect(() => {
@@ -451,7 +458,7 @@ export function CheckoutView() {
     }
   }
 
-  const isMarketPaused = !activeMarkets[deliveryCountry];
+  const isMarketPaused = hasPhysical && !activeMarkets[deliveryCountry];
   const shippingAddressSummary = hasPhysical
     ? `${street.trim()}, ${city.trim()}, ${postal.trim()}, ${CURRENCIES[deliveryCountry].country}`
     : 'Digital / Subscription Electronic Delivery';
@@ -464,7 +471,7 @@ export function CheckoutView() {
       shippingQuote.loading);
 
   function handleOpenFinalReview() {
-    if (cart.length === 0 || submitting) return;
+    if (activeItems.length === 0 || submitting) return;
     if (isMarketPaused) {
       showToast(`${CURRENCIES[deliveryCountry].country} is currently paused for new orders.`);
       return;
@@ -517,7 +524,7 @@ export function CheckoutView() {
       showToast('Checkout requires an active internet connection. No payment was initiated or order submitted.');
       return;
     }
-    if (cart.length === 0 || submitting || isMarketPaused || !quote || isPhysicalBlocked || isCurrencyPriceBlocked) return;
+    if (activeItems.length === 0 || submitting || isMarketPaused || !quote || isPhysicalBlocked || isCurrencyPriceBlocked) return;
     if (customerMode === 'registered' && !user) {
       showToast('Please sign in or use Guest Checkout.');
       return;
@@ -560,8 +567,8 @@ export function CheckoutView() {
           taxUsd,
           totalUsd,
           cartItems: cartItemsPricingPayload,
-          itemTitles: cart.map((c) => c.title),
-          divisions: Array.from(new Set(cart.map((c) => c.division))),
+          itemTitles: activeItems.map((c) => c.title),
+          divisions: Array.from(new Set(activeItems.map((c) => c.division))),
           physicalItems: physicalItemsPayload,
           digitalItems: digitalItemsPayload,
           subscriptionItems: subscriptionItemsPayload,
@@ -619,6 +626,7 @@ export function CheckoutView() {
           carrierName: selectedShippingOption?.carrier,
           estimatedDeliveryWindow: selectedShippingOption?.estimatedDeliveryWindow,
           clearCartOnCreate: false,
+          itemsOverride: isDirectCheckout ? activeItems : undefined,
         });
         recordedOrderId = pendingOrder.id;
       }
@@ -738,6 +746,7 @@ export function CheckoutView() {
               transactionCurrency: tx.quote.transactionCurrency,
               transactionAmount: tx.quote.transactionAmount,
               settlementCurrency: tx.quote.settlementCurrency,
+              preserveCart: isDirectCheckout,
             });
           } else {
             await placeOrder({
@@ -754,7 +763,7 @@ export function CheckoutView() {
               shippingMethod:
                 tx.shippingMethod ||
                 selectedShippingOption?.label ||
-                'Standard Tracked International',
+                (txHasPhysical ? 'Standard Tracked International' : 'Digital Electronic Delivery'),
               shippingAddressSummary: tx.shippingAddressSummary,
               status: 'confirmed',
               paymentStatus: 'paid',
@@ -768,7 +777,8 @@ export function CheckoutView() {
               trackingStage: nextTrackingStage,
               carrierName: selectedShippingOption?.carrier,
               estimatedDeliveryWindow: selectedShippingOption?.estimatedDeliveryWindow,
-              clearCartOnCreate: true,
+              clearCartOnCreate: !isDirectCheckout,
+              itemsOverride: isDirectCheckout ? activeItems : undefined,
             });
           }
         } catch (syncErr) {
@@ -833,8 +843,11 @@ export function CheckoutView() {
           itemTitles: tx.itemTitles,
           divisions: tx.divisions,
           dateLabel: 'Just now',
-          primaryImageUrl: cart[0]?.imageUrl,
+          primaryImageUrl: activeItems[0]?.imageUrl,
         });
+        if (isDirectCheckout) {
+          clearDirectCheckout();
+        }
         setPaymentSession(null);
         setIdempotencyKey(`IDEM-CHK-${Date.now()}-${Math.floor(Math.random() * 9999)}`);
         showToast(`Verified payment ${tx.txRef} — Fulfilment unlocked`);
@@ -914,23 +927,43 @@ export function CheckoutView() {
               <section className="rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg">
                 <div className="flex flex-wrap items-center justify-between gap-gutter-sm mb-gutter-md">
                   <h2 className="font-headline text-headline-sm text-light-on-surface">
-                    Your Cart (<span className="tabular-nums">{totalQty}</span> items)
+                    {isDirectCheckout ? (
+                      <>Instant Checkout ({totalQty} item)</>
+                    ) : (
+                      <>
+                        Your Cart (<span className="tabular-nums">{totalQty}</span> items)
+                      </>
+                    )}
                   </h2>
                   <div className="flex items-center gap-3">
-                    <span className="font-label text-label-md text-light-primary">Mixed Divisions</span>
-                    {cart.length > 0 && (
+                    <span className="font-label text-label-md text-light-primary">
+                      {!hasPhysical
+                        ? 'Instant Electronic Delivery • Global'
+                        : 'Mixed Divisions'}
+                    </span>
+                    {isDirectCheckout ? (
                       <button
                         type="button"
-                        onClick={() => setClearConfirmOpen(true)}
-                        className="font-label text-label-sm text-light-error hover:underline cursor-pointer"
+                        onClick={() => clearDirectCheckout()}
+                        className="font-label text-label-sm text-light-primary hover:underline cursor-pointer"
                       >
-                        Clear Cart
+                        Switch to Cart
                       </button>
+                    ) : (
+                      cart.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setClearConfirmOpen(true)}
+                          className="font-label text-label-sm text-light-error hover:underline cursor-pointer"
+                        >
+                          Clear Cart
+                        </button>
+                      )
                     )}
                   </div>
                 </div>
 
-                {cart.length === 0 ? (
+                {activeItems.length === 0 ? (
                   <div className="py-gutter-lg text-center space-y-gutter-sm">
                     <p className="font-body text-body-md text-light-on-surface-variant">
                       Your cart is currently empty.
@@ -945,7 +978,7 @@ export function CheckoutView() {
                   </div>
                 ) : (
                   <div className="divide-y divide-light-outline-variant">
-                    {cart.map((item) => {
+                    {activeItems.map((item) => {
                       const lineTotal = item.unitUsd * item.qty;
                       const badgeCls =
                         item.division === 'digital'
@@ -1006,22 +1039,24 @@ export function CheckoutView() {
                                   </p>
                                 );
                               })()}
-                              <div className="flex items-center gap-gutter-md mt-2">
-                                <button
-                                  type="button"
-                                  onClick={() => saveForLater(item.productId)}
-                                  className="font-label text-label-md text-light-primary hover:underline cursor-pointer"
-                                >
-                                  Save for later
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => removeFromCart(item.productId)}
-                                  className="font-label text-label-md text-light-error hover:underline cursor-pointer"
-                                >
-                                  Remove
-                                </button>
-                              </div>
+                              {!isDirectCheckout && (
+                                <div className="flex items-center gap-gutter-md mt-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => saveForLater(item.productId)}
+                                    className="font-label text-label-md text-light-primary hover:underline cursor-pointer"
+                                  >
+                                    Save for later
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeFromCart(item.productId)}
+                                    className="font-label text-label-md text-light-error hover:underline cursor-pointer"
+                                  >
+                                    Remove
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           </div>
 
@@ -1076,7 +1111,8 @@ export function CheckoutView() {
                 )}
               </section>
 
-              {/* Section 2: Saved Cart */}
+              {/* Section 2: Saved Cart (hidden during instant single-item checkout) */}
+              {!isDirectCheckout && (
               <section className="rounded-lg border border-light-outline-variant bg-light-surface-container-low p-gutter-lg">
                 <div className="flex items-center justify-between mb-gutter-sm">
                   <h2 className="font-headline text-title-lg text-light-on-surface">
@@ -1135,6 +1171,7 @@ export function CheckoutView() {
                   </div>
                 )}
               </section>
+              )}
 
               {/* Section 3: Guest vs Registered Customer Checkout */}
               <section className="rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg">
@@ -1236,7 +1273,8 @@ export function CheckoutView() {
                 )}
               </section>
 
-              {/* Section 4: Delivery Address & Shipping */}
+              {/* Section 4: Delivery Address & Shipping (PHYSICAL ORDERS ONLY — completely hidden for digital/subscription orders) */}
+              {hasPhysical && (
               <section className="rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-gutter-md">
                   <h2 className="font-headline text-headline-sm text-light-on-surface">
@@ -1474,22 +1512,23 @@ export function CheckoutView() {
                   </div>
                 )}
               </section>
+              )}
 
               {/* Section 5: Payment Provider & International Currency */}
               <section className="rounded-lg border border-light-outline-variant bg-light-surface p-gutter-lg space-y-gutter-md">
                 <div>
                   <h2 className="font-headline text-headline-sm text-light-on-surface mb-1">
-                    3. Payment Gateway &amp; Charge Currency
+                    {hasPhysical ? '3.' : '2.'} Payment Gateway &amp; Charge Currency
                   </h2>
                   <p className="font-body text-body-sm text-light-on-surface-variant">
                     All new checkouts for Nigeria (NGN) and supported international markets are processed securely via Flutterwave. We verify every payment on the server and never silently switch your gateway or currency.
                   </p>
                 </div>
 
-                {/* Provider Adapter Card (Flutterwave-Only Routing) */}
+                {/* Provider Adapter Card (Flutterwave-Only Routing, Unrestricted Multi-Currency) */}
                 <div className="space-y-2.5">
                   <p className="font-label text-label-md text-light-on-surface">
-                    Assigned Payment Gateway for {CURRENCIES[deliveryCountry].country}
+                    Payment Gateway (All Countries • NGN, USD, GBP)
                   </p>
                   {((providers.length > 0
                     ? providers
@@ -1500,16 +1539,34 @@ export function CheckoutView() {
                           priority: 'initial_candidate',
                           supportedTransactionCurrencies: ['NGN', 'USD', 'GBP'],
                           settlementCurrencies: ['NGN', 'USD'],
-                          paymentMethods: ['Card', 'Bank Transfer', 'Mobile Money (GH)', 'USSD', 'Apple Pay'],
+                          paymentMethods: [
+                            'Card (Visa, Mastercard, Verve — International)',
+                            'Bank Transfer',
+                            'USSD (NG)',
+                            'Account',
+                            'Internet Banking',
+                            'OPay',
+                            'NQR',
+                          ],
+                          paymentOptionsByCurrency: {
+                            NGN: 'card,banktransfer,ussd,account,internetbanking,opay,nqr',
+                            USD: 'card,account',
+                            GBP: 'card,account',
+                          },
                           status: 'test_mode_ready',
-                          eligibilitySummary: 'Sole active payment gateway for Nigeria (NGN) and international customers.',
+                          eligibilitySummary: 'Sole active payment gateway worldwide — choose NGN, USD, or GBP from any country.',
                         },
-                      ] as PaymentProviderCapability[])
+                      ] as unknown as PaymentProviderCapability[])
                   )
                     .filter((prov) => prov.id === 'flutterwave')
                   ).map((prov) => {
                     const isReady = prov.status === 'test_mode_ready';
                     const isSelected = selectedProvider === prov.id;
+                    const activeOptionsCsv =
+                      prov.paymentOptionsByCurrency?.[gatewayCurrency] ||
+                      (gatewayCurrency === 'NGN'
+                        ? 'card,banktransfer,ussd,account,internetbanking,opay,nqr'
+                        : 'card,account');
                     return (
                       <label
                         key={prov.id}
@@ -1549,8 +1606,8 @@ export function CheckoutView() {
                               {prov.eligibilitySummary}
                             </p>
                             <p className="font-mono text-mono-sm text-light-primary mt-1">
-                              Tx Currencies: {prov.supportedTransactionCurrencies.join(', ')} • Methods:{' '}
-                              {prov.paymentMethods.slice(0, 3).join(', ')}
+                              Active Currencies: {prov.supportedTransactionCurrencies.join(', ')} • {gatewayCurrency} Methods:{' '}
+                              {activeOptionsCsv}
                             </p>
                           </div>
                         </div>
@@ -1559,11 +1616,16 @@ export function CheckoutView() {
                   })}
                 </div>
 
-                {/* Actual Transaction Currency Selection (Strictly scoped to assigned gateway & region) */}
-                <div className="pt-2 border-t border-light-outline-variant">
-                  <p className="font-label text-label-md text-light-on-surface mb-2">
-                    Actual Transaction Charge Currency
-                  </p>
+                {/* Actual Transaction Currency Selection (Unrestricted across all countries) */}
+                <div className="pt-2 border-t border-light-outline-variant space-y-2">
+                  <div>
+                    <p className="font-label text-label-md text-light-on-surface">
+                      Choose Charge Currency (Available Worldwide)
+                    </p>
+                    <p className="font-body text-body-sm text-light-on-surface-variant mt-0.5">
+                      Pay in NGN, USD, or GBP regardless of your country. Buyers in Nigeria can pay in USD or GBP using an international Mastercard/Visa card or supported bank account.
+                    </p>
+                  </div>
                   <div className="grid grid-cols-3 gap-2">
                     {(['NGN', 'USD', 'GBP'] as CurrencyCode[]).map((code) => {
                       const activeProv = providers.find((p) => p.id === selectedProvider);
@@ -1571,6 +1633,12 @@ export function CheckoutView() {
                         ? activeProv.supportedTransactionCurrencies.includes(code)
                         : true;
                       const selected = gatewayCurrency === code;
+                      const currencySublabel =
+                        code === 'NGN'
+                          ? 'Nigerian Naira'
+                          : code === 'USD'
+                            ? 'US Dollar (Intl)'
+                            : 'British Pound (Intl)';
                       return (
                         <button
                           key={code}
@@ -1587,7 +1655,7 @@ export function CheckoutView() {
                         >
                           <p className="font-label text-label-md">{code}</p>
                           <p className="font-body text-body-sm truncate">
-                            {CURRENCIES[code].country}
+                            {currencySublabel}
                           </p>
                           {!supported && (
                             <p className="font-label text-label-sm text-light-error mt-0.5">
@@ -1598,6 +1666,11 @@ export function CheckoutView() {
                       );
                     })}
                   </div>
+                  <p className="font-body text-body-sm text-light-on-surface-variant">
+                    {gatewayCurrency === 'NGN'
+                      ? 'Enabled NGN methods: Card (Visa, Mastercard, Verve), Bank Transfer, USSD, Account, Internet Banking, OPay, and NQR.'
+                      : `Enabled ${gatewayCurrency} methods: International Card (Visa, Mastercard) and supported Bank Account payments.`}
+                  </p>
                 </div>
 
                 {quoteError && (
@@ -1651,7 +1724,7 @@ export function CheckoutView() {
                   const indieShip = hasPhysical ? (isExpress ? activeFeeTable.express : activeFeeTable.standard) : 0;
                   const indieSubtotal = isCurrencyPriceBlocked
                     ? null
-                    : cart.reduce((sum, item) => {
+                    : activeItems.reduce((sum, item) => {
                         const unit = getProductCurrencyPrice(item.productId, gatewayCurrency);
                         return sum + (unit ?? 0) * item.qty;
                       }, 0);
@@ -1671,12 +1744,20 @@ export function CheckoutView() {
                             : formatIndependentPrice(indieSubtotal, gatewayCurrency)}
                         </dd>
                       </div>
-                      <div className="flex justify-between">
-                        <dt className="text-light-on-surface-variant">Shipping (Physical)</dt>
-                        <dd className="font-semibold text-light-on-surface tabular-nums">
-                          {formatIndependentPrice(indieShip, gatewayCurrency)}
-                        </dd>
-                      </div>
+                      {hasPhysical && (
+                        <div className="flex justify-between">
+                          <dt className="text-light-on-surface-variant">Shipping (Physical)</dt>
+                          <dd className="font-semibold text-light-on-surface tabular-nums">
+                            {formatIndependentPrice(indieShip, gatewayCurrency)}
+                          </dd>
+                        </div>
+                      )}
+                      {!hasPhysical && activeItems.length > 0 && (
+                        <div className="flex justify-between">
+                          <dt className="text-light-on-surface-variant">Electronic Delivery</dt>
+                          <dd className="font-semibold text-success">Instant &bull; Free</dd>
+                        </div>
+                      )}
                       <div className="flex justify-between border-t border-light-outline-variant pt-gutter-sm">
                         <dt className="font-headline text-title-lg text-light-on-surface">
                           Total ({gatewayCurrency})
@@ -1699,7 +1780,7 @@ export function CheckoutView() {
                   <span className="text-light-on-surface font-mono">
                     {quote
                       ? `${quote.displayCurrency} (${formatExactCurrencyAmount(quote.displayAmount, quote.displayCurrency)})`
-                      : `${gatewayCurrency} (no auto-conversion)`}
+                      : `${gatewayCurrency}`}
                   </span>
                 </div>
                 <div className="flex items-center justify-between font-label text-label-sm">
@@ -1758,7 +1839,7 @@ export function CheckoutView() {
               {isCurrencyPriceBlocked && (
                 <div className="p-3 rounded-md border border-light-error bg-light-error-container text-light-on-error-container font-body text-body-sm">
                   <strong>Missing {gatewayCurrency} Price:</strong>{' '}
-                  {missingCurrencyPriceItems.map((i) => i.title).join(', ')} does not have an approved {gatewayCurrency} price configured by the store administrator. Checkout in {gatewayCurrency} is blocked — switch manually to another currency (NGN, USD, or GBP) where a price is set. No automatic conversion is applied.
+                  {missingCurrencyPriceItems.map((i) => i.title).join(', ')} does not have an approved {gatewayCurrency} price configured by the store administrator. Switch to another supported currency (NGN, USD, or GBP).
                 </div>
               )}
 
@@ -1777,7 +1858,7 @@ export function CheckoutView() {
               <button
                 type="button"
                 disabled={
-                  cart.length === 0 ||
+                  activeItems.length === 0 ||
                   submitting ||
                   isMarketPaused ||
                   isPhysicalBlocked ||
@@ -1997,7 +2078,7 @@ export function CheckoutView() {
                 <strong>Delivery / Fulfilment:</strong> {shippingAddressSummary}
               </p>
               <p>
-                <strong>Items ({totalQty}):</strong> {cart.map((c) => `${c.title} ×${c.qty}`).join(', ')}
+                <strong>Items ({totalQty}):</strong> {activeItems.map((c) => `${c.title} ×${c.qty}`).join(', ')}
               </p>
               <p>
                 <strong>Display Currency Total:</strong> {quote.displayCurrency}{' '}

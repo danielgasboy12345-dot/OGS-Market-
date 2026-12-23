@@ -3,6 +3,7 @@ import {
   BRAND_LOGO_URL,
   CURRENCIES,
   formatCurrency,
+  isProductVisibleInMarket,
   suggestCatalogCorrection,
 } from '../data/catalog';
 import type { CurrencyCode, DivisionType } from '../data/catalog';
@@ -45,6 +46,7 @@ export function MarketplaceHeader({
     products,
     categories,
     cart,
+    clearDirectCheckout,
     recentSearches,
     addRecentSearch,
     clearRecentSearches,
@@ -123,7 +125,7 @@ export function MarketplaceHeader({
   const scopedMatches = useMemo(() => {
     const q = queryValue.trim().toLowerCase();
     const list = products.filter((p) => {
-      if (p.status === 'hidden') return false;
+      if (!isProductVisibleInMarket(p, currency)) return false;
       if (searchScope.startsWith('division:')) {
         const div = searchScope.replace('division:', '') as DivisionType;
         if (p.division !== div) return false;
@@ -136,12 +138,12 @@ export function MarketplaceHeader({
       return hay.includes(q);
     });
     return list.slice(0, 6);
-  }, [products, queryValue, searchScope]);
+  }, [products, currency, queryValue, searchScope]);
 
   const spellingSuggestion = useMemo(() => {
     if (!queryValue.trim() || scopedMatches.length > 0) return null;
-    return suggestCatalogCorrection(queryValue, products);
-  }, [queryValue, scopedMatches.length, products]);
+    return suggestCatalogCorrection(queryValue, products.filter((p) => isProductVisibleInMarket(p, currency)));
+  }, [queryValue, scopedMatches.length, products, currency]);
 
   function executeSearch(term: string, scopeOverride?: string) {
     const trimmed = term.trim();
@@ -377,7 +379,10 @@ export function MarketplaceHeader({
             {/* Compact Shopping Cart Icon with Live Count */}
             <button
               type="button"
-              onClick={() => navigate('checkout')}
+              onClick={() => {
+                clearDirectCheckout();
+                navigate('checkout');
+              }}
               aria-label={`Shopping cart (${totalCartCount} items)`}
               className="relative inline-flex items-center justify-center w-10 h-10 rounded border border-light-outline-variant bg-light-surface text-light-on-surface hover:border-light-primary hover:text-light-primary transition-colors duration-150 cursor-pointer shrink-0"
             >

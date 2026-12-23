@@ -57,6 +57,7 @@ import {
   INITIAL_COUPONS,
   INITIAL_PRODUCTS,
   INITIAL_REVIEWS,
+  convertActiveCurrencyAmount,
 } from '../data/catalog';
 import type {
   AddressRecord,
@@ -179,6 +180,7 @@ interface StoreContextValue {
   managedPricesLoaded: boolean;
   refreshManagedPrices: () => Promise<void>;
   getProductCurrencyPrice: (productId: string, curr?: CurrencyCode) => number | null;
+  isProductPriceAutoConverted: (productId: string, curr?: CurrencyCode) => boolean;
   formatIndependentPrice: (amount: number, curr?: CurrencyCode) => string;
   formatProductPrice: (productId: string, curr?: CurrencyCode, fallbackUsd?: number) => string;
   activeMarkets: MarketConfigMap;
@@ -191,6 +193,9 @@ interface StoreContextValue {
   reviews: ReviewRecord[];
   auditLogs: AuditLogRecord[];
   cart: CartEntry[];
+  directCheckoutItem: CartEntry | null;
+  startDirectCheckout: (item: CartEntry) => void;
+  clearDirectCheckout: () => void;
   savedCart: CartEntry[];
   wishlistIds: string[];
   compareIds: string[];
@@ -295,6 +300,7 @@ interface StoreContextValue {
     supplierOrderRef?: string;
     estimatedDeliveryWindow?: string;
     clearCartOnCreate?: boolean;
+    itemsOverride?: CartEntry[];
   }) => Promise<OrderRecord>;
   updateOrderPaymentResult: (
     orderId: string,
@@ -312,6 +318,7 @@ interface StoreContextValue {
       transactionCurrency?: CurrencyCode;
       transactionAmount?: number;
       settlementCurrency?: CurrencyCode;
+      preserveCart?: boolean;
     },
   ) => Promise<void>;
   cancelOrder: (orderId: string) => Promise<void>;
@@ -529,6 +536,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [cart, setCart] = useState<CartEntry[]>(() =>
     readLocalJson<CartEntry[]>('ogs_cart', DEFAULT_CART_ITEMS),
   );
+  const [directCheckoutItem, setDirectCheckoutItem] = useState<CartEntry | null>(null);
   const [savedCart, setSavedCart] = useState<CartEntry[]>(() =>
     readLocalJson<CartEntry[]>('ogs_saved_cart', DEFAULT_SAVED_ITEMS),
   );
@@ -1522,16 +1530,60 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [user],
   );
 
-  const getProductCurrencyPrice = useCallback(
-    (productId: string, curr?: CurrencyCode): number | null => {
+  const resolveProductCurrencyPriceInfo = useCallback(
+    (productId: string, curr?: CurrencyCode): { price: number; autoConverted: boolean } | null => {
       const target = (curr || currency) as CurrencyCode;
       if (target !== 'NGN' && target !== 'USD' && target !== 'GBP') return null;
+
+      // 1. Always prefer explicit Admin-configured price in the selected currency first.
       const rec = managedPrices[productId];
-      if (!rec) return null;
-      const val = Number(rec[target]);
-      return Number.isFinite(val) && val > 0 ? val : null;
+      if (rec) {
+        const val = Number(rec[target]);
+        if (Number.isFinite(val) && val > 0) {
+          return { price: val, autoConverted: false };
+        }
+      }
+
+      // 2. If no explicit price is saved in the chosen currency, fall back cleanly via verified FX rates
+      const catalogItem = products.find((p) => p.id === productId);
+      if (rec) {
+        for (const baseCurr of ['USD', 'GBP', 'NGN'] as const) {
+          const baseVal = Number(rec[baseCurr]);
+          if (Number.isFinite(baseVal) && baseVal > 0) {
+            return {
+              price: convertActiveCurrencyAmount(baseVal, baseCurr, target),
+              autoConverted: baseCurr !== target,
+            };
+          }
+        }
+      }
+      const usdVal = Number(catalogItem?.priceUsd || 0);
+      if (Number.isFinite(usdVal) && usdVal > 0) {
+        return {
+          price: convertActiveCurrencyAmount(usdVal, 'USD', target),
+          autoConverted: target !== 'USD',
+        };
+      }
+
+      return null;
     },
-    [managedPrices, currency],
+    [managedPrices, currency, products],
+  );
+
+  const getProductCurrencyPrice = useCallback(
+    (productId: string, curr?: CurrencyCode): number | null => {
+      const resolved = resolveProductCurrencyPriceInfo(productId, curr);
+      return resolved ? resolved.price : null;
+    },
+    [resolveProductCurrencyPriceInfo],
+  );
+
+  const isProductPriceAutoConverted = useCallback(
+    (productId: string, curr?: CurrencyCode): boolean => {
+      const resolved = resolveProductCurrencyPriceInfo(productId, curr);
+      return Boolean(resolved?.autoConverted);
+    },
+    [resolveProductCurrencyPriceInfo],
   );
 
   const formatIndependentPrice = useCallback(
@@ -2223,6 +2275,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [products, showToast, currency],
   );
 
+  const startDirectCheckout = useCallback(
+    (item: CartEntry) => {
+      setDirectCheckoutItem(item);
+      trackMarketingEvent({
+        eventType: 'add_to_cart',
+        path: `/product/${encodeURIComponent(item.productId)}`,
+        productId: item.productId,
+        marketCode: mapCurrencyToMarketCode(currency),
+      });
+      navigate('checkout');
+    },
+    [currency, navigate],
+  );
+
+  const clearDirectCheckout = useCallback(() => {
+    setDirectCheckoutItem(null);
+  }, []);
+
   const updateCartQty = useCallback(
     (productId: string, delta: number) => {
       const catalogItem = products.find((p) => p.id === productId);
@@ -2363,8 +2433,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     async (payload) => {
       const orderRef =
         payload.orderRef || `OGS-2026-${Math.floor(10000 + Math.random() * 89999)}`;
-      const itemTitles = cart.map((c) => c.title).slice(0, 25);
-      const divisions = Array.from(new Set(cart.map((c) => c.division))).slice(0, 10);
+      const sourceItems =
+        Array.isArray(payload.itemsOverride) && payload.itemsOverride.length > 0
+          ? payload.itemsOverride
+          : cart;
+      const itemTitles = sourceItems.map((c) => c.title).slice(0, 25);
+      const divisions = Array.from(new Set(sourceItems.map((c) => c.division))).slice(0, 10);
       const hasPhysical = divisions.includes('physical');
       const trackingNumber = hasPhysical
         ? `DHL-${Math.floor(1000 + Math.random() * 8999)}-${payload.countryCode}`
@@ -2404,7 +2478,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         itemTitles: itemTitles.length > 0 ? itemTitles : ['OGS Market Order'],
         divisions: divisions.length > 0 ? divisions : ['physical'],
         dateLabel: 'Just now',
-        primaryImageUrl: cart[0]?.imageUrl,
+        primaryImageUrl: sourceItems[0]?.imageUrl,
       };
 
       // Order creation and authoritative payment, status, fulfilment, and amount writes
@@ -2456,7 +2530,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             : o,
         ),
       );
-      if (patch.paymentStatus === 'paid') {
+      if (patch.paymentStatus === 'paid' && !patch.preserveCart) {
         setCart([]);
       }
     },
@@ -3448,6 +3522,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       managedPricesLoaded,
       refreshManagedPrices,
       getProductCurrencyPrice,
+      isProductPriceAutoConverted,
       formatIndependentPrice,
       formatProductPrice,
       activeMarkets,
@@ -3460,6 +3535,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       reviews,
       auditLogs,
       cart,
+      directCheckoutItem,
+      startDirectCheckout,
+      clearDirectCheckout,
       savedCart,
       wishlistIds,
       compareIds,
@@ -3559,6 +3637,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       managedPricesLoaded,
       refreshManagedPrices,
       getProductCurrencyPrice,
+      isProductPriceAutoConverted,
       formatIndependentPrice,
       formatProductPrice,
       activeMarkets,
@@ -3571,6 +3650,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       reviews,
       auditLogs,
       cart,
+      directCheckoutItem,
+      startDirectCheckout,
+      clearDirectCheckout,
       savedCart,
       wishlistIds,
       compareIds,

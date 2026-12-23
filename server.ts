@@ -103,10 +103,11 @@ import {
   updateUsageThresholds,
 } from "./server/infrastructure.ts";
 import {
-  computeAuthoritativeOrderPrice,
+  computeAuthoritativeOrderPriceAsync,
   isActiveCheckoutCurrency,
   listPublicProductPrices,
   updateProductCurrencyPrices,
+  type FallbackProductPriceRecord,
 } from "./server/pricing.ts";
 import {
   assessTransactionRisk,
@@ -1479,7 +1480,57 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     },
   );
 
-  app.post("/api/payments/quote", (req: Request, res: Response) => {
+  async function lookupServerFallbackProduct(productId: string): Promise<FallbackProductPriceRecord | null> {
+    const cleanId = String(productId || "").trim();
+    if (!cleanId) return null;
+
+    // 1. Check unified server discovery catalog (managed, digital vault, subscriptions, supplier synced)
+    try {
+      const unified = getPublicUnifiedDiscoveryCatalog();
+      const hit = unified.find((p) => p.id === cleanId);
+      if (hit && Number.isFinite(hit.priceUsd) && hit.priceUsd > 0) {
+        return {
+          productId: hit.id,
+          title: hit.title,
+          division: hit.division,
+          priceUsd: hit.priceUsd,
+        };
+      }
+    } catch {
+      // Continue to Firestore fallback
+    }
+
+    // 2. Check authoritative Firestore "products" collection via Admin SDK (covers storefront-created SKUs)
+    try {
+      const durable = getDurableFirebaseResources();
+      if (durable.ready && durable.db) {
+        const docSnap = await durable.db.collection("products").doc(cleanId).get();
+        if (docSnap.exists) {
+          const data = docSnap.data() as Record<string, unknown> | undefined;
+          const divRaw = String(data?.division || "").toLowerCase();
+          const division: "physical" | "digital" | "subscription" =
+            divRaw === "digital" || divRaw === "subscription" ? divRaw : "physical";
+          const priceUsd = Number(data?.priceUsd || 0);
+          const title = String(data?.title || cleanId).trim().slice(0, 160);
+          if (Number.isFinite(priceUsd) && priceUsd > 0) {
+            return {
+              productId: cleanId,
+              title,
+              division,
+              priceUsd,
+            };
+          }
+        }
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "unknown error";
+      console.warn(`[pricing-fallback] Firestore lookup skipped for "${cleanId}": ${msg}`);
+    }
+
+    return null;
+  }
+
+  app.post("/api/payments/quote", async (req: Request, res: Response) => {
     const ip = req.ip || req.socket.remoteAddress || "unknown";
     const rl = checkRateLimit(`pay_quote:${ip}`, 90, 60 * 1000);
     if (!rl.allowed) {
@@ -1508,11 +1559,13 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
 
     let authoritativeAmount: number | undefined;
     let authoritativeCurrency: CurrencyCode | undefined;
+    let authoritativeAutoConverted = false;
     if (Array.isArray(body.cartItems) && body.cartItems.length > 0) {
-      const priced = computeAuthoritativeOrderPrice({
+      const priced = await computeAuthoritativeOrderPriceAsync({
         currency: requestedTxCurrency,
         cartItems: body.cartItems,
         shippingMethod: body.shippingMethod,
+        lookupFallbackProduct: lookupServerFallbackProduct,
       });
       if (!priced.ok) {
         res.status(priced.statusCode).json({ code: priced.code, error: priced.error });
@@ -1520,6 +1573,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       }
       authoritativeAmount = priced.total;
       authoritativeCurrency = priced.currency;
+      authoritativeAutoConverted = priced.autoConverted;
     }
 
     const totalUsd = Number(body.totalUsd || 0);
@@ -1536,6 +1590,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       providerId,
       authoritativeAmount,
       authoritativeCurrency,
+      authoritativeAutoConverted,
     });
     if (!result.ok) {
       res.status(400).json({ code: result.code, error: result.error });
@@ -1650,6 +1705,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     // Authoritative backend price validation (prevents frontend price/currency manipulation)
     let authoritativeAmount: number | undefined;
     let authoritativeCurrency: CurrencyCode | undefined;
+    let authoritativeAutoConverted = false;
     let validatedSubtotalUsd = Number(body.subtotalUsd || 0);
     let validatedShippingUsd = Number(body.shippingUsd || 0);
     let validatedDiscountUsd = Number(body.discountUsd || 0);
@@ -1659,10 +1715,11 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     let validatedDivisions = Array.isArray(body.divisions) && body.divisions.length > 0 ? body.divisions : ["physical"];
 
     if (Array.isArray(body.cartItems) && body.cartItems.length > 0) {
-      const priced = computeAuthoritativeOrderPrice({
+      const priced = await computeAuthoritativeOrderPriceAsync({
         currency: selectedCurrency,
         cartItems: body.cartItems,
         shippingMethod: body.shippingMethod,
+        lookupFallbackProduct: lookupServerFallbackProduct,
       });
       if (!priced.ok) {
         recordServerError("/api/payments/initialize", priced.statusCode, priced.error);
@@ -1681,6 +1738,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       }
       authoritativeAmount = priced.total;
       authoritativeCurrency = priced.currency;
+      authoritativeAutoConverted = priced.autoConverted;
       validatedSubtotalUsd = priced.subtotal;
       validatedShippingUsd = priced.shippingFee;
       validatedDiscountUsd = 0;
@@ -1716,6 +1774,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       callbackUrl: body.callbackUrl,
       authoritativeAmount,
       authoritativeCurrency,
+      authoritativeAutoConverted,
     });
 
     if (!result.ok) {

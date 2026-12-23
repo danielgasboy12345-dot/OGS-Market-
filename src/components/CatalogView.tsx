@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   CURRENCIES,
   formatCurrency,
+  isProductVisibleInMarket,
   suggestCatalogCorrection,
 } from '../data/catalog';
 import type { DivisionType, ProductItem } from '../data/catalog';
@@ -104,12 +105,12 @@ export function CatalogView() {
   const availableBrands = useMemo(() => {
     const brands = new Set<string>();
     for (const p of products) {
-      if (p.status === 'hidden') continue;
+      if (!isProductVisibleInMarket(p, currency)) continue;
       if (division !== 'all' && p.division !== division) continue;
       if (p.brand) brands.add(p.brand);
     }
     return Array.from(brands).sort();
-  }, [products, division]);
+  }, [products, currency, division]);
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -117,7 +118,7 @@ export function CatalogView() {
     const maxP = maxPriceUsd ? Number(maxPriceUsd) : null;
 
     const list = products.filter((p) => {
-      if (p.status === 'hidden') return false;
+      if (!isProductVisibleInMarket(p, currency)) return false;
       if (offersOnly && !p.badge) return false;
       if (division !== 'all' && p.division !== division) return false;
       if (selectedCategory) {
@@ -162,6 +163,7 @@ export function CatalogView() {
     return sorted;
   }, [
     products,
+    currency,
     division,
     offersOnly,
     selectedCategory,
@@ -177,8 +179,8 @@ export function CatalogView() {
 
   const spellingSuggestion = useMemo(() => {
     if (!searchQuery.trim() || filteredProducts.length > 0) return null;
-    return suggestCatalogCorrection(searchQuery, products);
-  }, [searchQuery, filteredProducts.length, products]);
+    return suggestCatalogCorrection(searchQuery, products.filter((p) => isProductVisibleInMarket(p, currency)));
+  }, [searchQuery, filteredProducts.length, products, currency]);
 
   const totalPages = Math.max(1, Math.ceil(filteredProducts.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -231,21 +233,21 @@ export function CatalogView() {
         <div className="space-y-1.5">
           {(
             [
-              { id: 'all', label: 'All Marketplace', count: products.filter((p) => p.status !== 'hidden').length },
+              { id: 'all', label: 'All Marketplace', count: products.filter((p) => isProductVisibleInMarket(p, currency)).length },
               {
                 id: 'physical',
                 label: 'Physical Goods',
-                count: products.filter((p) => p.status !== 'hidden' && p.division === 'physical').length,
+                count: products.filter((p) => isProductVisibleInMarket(p, currency) && p.division === 'physical').length,
               },
               {
                 id: 'digital',
                 label: 'Digital Downloads',
-                count: products.filter((p) => p.status !== 'hidden' && p.division === 'digital').length,
+                count: products.filter((p) => isProductVisibleInMarket(p, currency) && p.division === 'digital').length,
               },
               {
                 id: 'subscription',
                 label: 'Subscriptions',
-                count: products.filter((p) => p.status !== 'hidden' && p.division === 'subscription').length,
+                count: products.filter((p) => isProductVisibleInMarket(p, currency) && p.division === 'subscription').length,
               },
             ] as const
           ).map((item) => {

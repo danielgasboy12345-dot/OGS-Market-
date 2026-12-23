@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CURRENCIES, formatCurrency } from '../data/catalog';
+import { CURRENCIES, formatCurrency, isProductVisibleInMarket } from '../data/catalog';
 import type { ProductItem } from '../data/catalog';
 import { useStore } from '../context/StoreContext';
 import { ResilientImage } from './ResilientImage';
@@ -19,10 +19,12 @@ export function ProductDetailView() {
     currency,
     managedPricesLoaded,
     getProductCurrencyPrice,
+    isProductPriceAutoConverted,
     formatProductPrice,
     wishlistIds,
     compareIds,
     addToCart,
+    startDirectCheckout,
     toggleWishlist,
     toggleCompare,
     submitReview,
@@ -236,20 +238,20 @@ export function ProductDetailView() {
       .filter(
         (p) =>
           p.id !== product.id &&
-          p.status !== 'hidden' &&
+          isProductVisibleInMarket(p, currency) &&
           (p.category === product.category || p.division === product.division),
       )
       .slice(0, 4);
-  }, [products, product]);
+  }, [products, product, currency]);
 
   const recentlyViewed = useMemo(
     () =>
       recentlyViewedIds
         .filter((id) => id !== product?.id)
         .map((id) => products.find((p) => p.id === id))
-        .filter((p): p is ProductItem => Boolean(p))
+        .filter((p): p is ProductItem => Boolean(p) && isProductVisibleInMarket(p!, currency))
         .slice(0, 4),
-    [recentlyViewedIds, products, product?.id],
+    [recentlyViewedIds, products, product?.id, currency],
   );
 
   if (!product) {
@@ -273,7 +275,7 @@ export function ProductDetailView() {
   const isCompared = compareIds.includes(product.id);
 
   function handleAdd(goToCheckout = false) {
-    addToCart({
+    const entry = {
       productId: product.id,
       title: product.title,
       division: product.division,
@@ -283,7 +285,12 @@ export function ProductDetailView() {
       imageUrl: product.imageUrl,
       iconName: product.iconName,
       subtitle: product.subtitle || product.availabilityLabel,
-    });
+    };
+    if (goToCheckout && (product.division === 'digital' || product.division === 'subscription')) {
+      startDirectCheckout(entry);
+      return;
+    }
+    addToCart(entry);
     if (goToCheckout) {
       navigate('checkout');
     }
@@ -438,16 +445,22 @@ export function ProductDetailView() {
                   {formatProductPrice(product.id, currency)}
                 </span>
                 <span className="font-mono text-mono-sm text-light-on-surface-variant">
-                  Independent {currency} price
+                  {isProductPriceAutoConverted(product.id, currency)
+                    ? `Converted ${currency} price (Global access)`
+                    : `Independent ${currency} price`}
                 </span>
               </div>
               {managedPricesLoaded && getProductCurrencyPrice(product.id, currency) === null ? (
                 <p className="font-body text-body-sm text-light-error">
-                  This product does not have an approved {currency} price configured by the store administrator. Checkout in {currency} is blocked — select another supported currency (NGN, USD, or GBP) where a price is set. No automatic conversion is applied.
+                  This product does not have an approved {currency} price configured by the store administrator. Select another supported currency (NGN, USD, or GBP).
+                </p>
+              ) : isProductPriceAutoConverted(product.id, currency) ? (
+                <p className="font-body text-body-sm text-light-on-surface-variant">
+                  Global instant {product.division === 'digital' ? 'digital download' : 'subscription'} — converted from the base USD price at OGS Market&apos;s verified server rate for {CURRENCIES[currency].bannerLabel}.
                 </p>
               ) : (
                 <p className="font-body text-body-sm text-light-on-surface-variant">
-                  Exact retail price in {CURRENCIES[currency].bannerLabel} (no automatic FX conversion). Verified server-side before payment.
+                  Exact retail price in {CURRENCIES[currency].bannerLabel}. Verified server-side before payment.
                 </p>
               )}
             </div>
@@ -483,34 +496,62 @@ export function ProductDetailView() {
               )}
 
               <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  disabled={
-                    (product.division === 'physical' && product.stockCount <= 0) ||
-                    (managedPricesLoaded && getProductCurrencyPrice(product.id, currency) === null)
-                  }
-                  onClick={() => handleAdd(false)}
-                  className="flex-1 min-w-[180px] py-3 px-gutter-lg rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  {product.division === 'physical' && product.stockCount <= 0
-                    ? 'Out of Stock / Unavailable'
-                    : managedPricesLoaded && getProductCurrencyPrice(product.id, currency) === null
-                      ? `Unavailable in ${currency}`
-                      : product.division === 'subscription'
-                        ? 'Add Subscription to Cart'
-                        : 'Add to Cart'}
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    (product.division === 'physical' && product.stockCount <= 0) ||
-                    (managedPricesLoaded && getProductCurrencyPrice(product.id, currency) === null)
-                  }
-                  onClick={() => handleAdd(true)}
-                  className="py-3 px-gutter-lg rounded border border-light-primary bg-light-surface text-light-primary font-label text-label-lg hover:bg-light-surface-container disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  Buy Now
-                </button>
+                {product.division === 'digital' || product.division === 'subscription' ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={managedPricesLoaded && getProductCurrencyPrice(product.id, currency) === null}
+                      onClick={() => handleAdd(true)}
+                      className="flex-1 min-w-[200px] inline-flex items-center justify-center gap-2 py-3 px-gutter-lg rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        bolt
+                      </span>
+                      <span>
+                        {managedPricesLoaded && getProductCurrencyPrice(product.id, currency) === null
+                          ? `Unavailable in ${currency}`
+                          : 'Buy Now / Checkout Now'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={managedPricesLoaded && getProductCurrencyPrice(product.id, currency) === null}
+                      onClick={() => handleAdd(false)}
+                      className="py-3 px-gutter-lg rounded border border-light-primary bg-light-surface text-light-primary font-label text-label-lg hover:bg-light-surface-container disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {product.division === 'subscription' ? 'Add to Cart' : 'Add to Cart'}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={
+                        product.stockCount <= 0 ||
+                        (managedPricesLoaded && getProductCurrencyPrice(product.id, currency) === null)
+                      }
+                      onClick={() => handleAdd(false)}
+                      className="flex-1 min-w-[180px] py-3 px-gutter-lg rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {product.stockCount <= 0
+                        ? 'Out of Stock / Unavailable'
+                        : managedPricesLoaded && getProductCurrencyPrice(product.id, currency) === null
+                          ? `Unavailable in ${currency}`
+                          : 'Add to Cart'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        product.stockCount <= 0 ||
+                        (managedPricesLoaded && getProductCurrencyPrice(product.id, currency) === null)
+                      }
+                      onClick={() => handleAdd(true)}
+                      className="py-3 px-gutter-lg rounded border border-light-primary bg-light-surface text-light-primary font-label text-label-lg hover:bg-light-surface-container disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      Buy Now
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => toggleWishlist(product.id)}

@@ -66,6 +66,7 @@ export interface ProviderEvaluation {
   settlementCurrencies: CurrencyCode[];
   settlementNotes: string;
   paymentMethods: string[];
+  paymentOptionsByCurrency?: Record<string, string>;
   supportsRefunds: boolean;
   supportsRecurring: boolean;
   webhookSignatureHeader: string;
@@ -87,7 +88,7 @@ export interface CurrencyQuote {
   settlementCurrency: CurrencyCode;
   settlementAmount: number;
   exchangeRateDisplayToTransaction: number;
-  fxRateSource: "independent_admin_price" | "static_reference_sandbox";
+  fxRateSource: "independent_admin_price" | "static_reference_sandbox" | "server_fx_fallback";
   fxRateDisclaimer: string;
   fxDisclosure: string;
   autoConverted?: boolean;
@@ -419,6 +420,19 @@ function hasKey(envName: string): boolean {
 }
 
 const ALL_FLW_ELIGIBLE_CURRENCIES: CurrencyCode[] = ["NGN", "USD", "GBP"];
+
+export const FLW_PAYMENT_OPTIONS_BY_CURRENCY: Record<"NGN" | "USD" | "GBP", string> = {
+  NGN: "card,banktransfer,ussd,account,internetbanking,opay,nqr",
+  USD: "card,account",
+  GBP: "card,account",
+};
+
+export function getFlutterwavePaymentOptionsForCurrency(currency: CurrencyCode): string {
+  if (currency === "NGN" || currency === "USD" || currency === "GBP") {
+    return FLW_PAYMENT_OPTIONS_BY_CURRENCY[currency];
+  }
+  return "card,account";
+}
 
 export function isFlutterwaveCurrenciesExplicitlyConfigured(): boolean {
   const raw = (process.env.FLW_ENABLED_CURRENCIES || "").trim();
@@ -1255,8 +1269,17 @@ export function evaluateProviders(): ProviderEvaluation[] {
       supportedTransactionCurrencies: flwCurrencies,
       settlementCurrencies: ["NGN", "USD"],
       settlementNotes:
-        "Sole payment gateway for Nigerian and international customers. Active checkout currencies: NGN, USD, GBP (independent Admin-managed pricing, no auto-conversion).",
-      paymentMethods: ["Card (Visa, Mastercard, Verve)", "Bank Transfer", "USSD (NG)", "Apple Pay"],
+        "Sole payment gateway for Nigerian and international customers. Buyers in any country can freely choose NGN, USD, or GBP (explicit Admin-managed prices preferred; verified server-side conversion fallback when a currency price is missing).",
+      paymentMethods: [
+        "Card (Visa, Mastercard, Verve — International)",
+        "Bank Transfer",
+        "USSD (NG)",
+        "Account",
+        "Internet Banking",
+        "OPay",
+        "NQR",
+      ],
+      paymentOptionsByCurrency: { ...FLW_PAYMENT_OPTIONS_BY_CURRENCY },
       supportsRefunds: true,
       supportsRecurring: true,
       webhookSignatureHeader: "verif-hash (v3) / flutterwave-signature (HMAC-SHA256)",
@@ -1284,6 +1307,7 @@ export function resolveCurrencyQuote(params: {
   countryCode?: CurrencyCode;
   authoritativeAmount?: number;
   authoritativeCurrency?: CurrencyCode;
+  authoritativeAutoConverted?: boolean;
 }): { ok: true; quote: CurrencyQuote } | { ok: false; code: string; error: string } {
   const providers = evaluateProviders();
   const provider = providers.find((p) => p.id === params.providerId);
@@ -1335,6 +1359,7 @@ export function resolveCurrencyQuote(params: {
   ) {
     const exactAmount = roundCurrencyAmount(params.authoritativeAmount, params.transactionCurrency);
     const settlementCurrency: CurrencyCode = params.transactionCurrency === "USD" ? "USD" : "NGN";
+    const wasConverted = Boolean(params.authoritativeAutoConverted);
     return {
       ok: true,
       quote: {
@@ -1347,16 +1372,18 @@ export function resolveCurrencyQuote(params: {
         settlementCurrency,
         settlementAmount: exactAmount,
         exchangeRateDisplayToTransaction: 1,
-        fxRateSource: "independent_admin_price",
-        fxRateDisclaimer:
-          "Exact independent retail price configured by the store administrator. No automatic currency conversion was applied.",
-        fxDisclosure:
-          params.transactionCurrency === "NGN"
+        fxRateSource: wasConverted ? "server_fx_fallback" : "independent_admin_price",
+        fxRateDisclaimer: wasConverted
+          ? "Converted server-side from the product's configured base currency using OGS Market's verified rate because no explicit price was set for this currency."
+          : "Exact independent retail price configured by the store administrator. No automatic currency conversion was applied.",
+        fxDisclosure: wasConverted
+          ? `Charged in ${params.transactionCurrency} via Flutterwave using OGS Market's server-verified conversion from the product's base price.`
+          : params.transactionCurrency === "NGN"
             ? "Charged directly in Nigerian Naira (NGN) via Flutterwave using the configured NGN product price."
             : params.transactionCurrency === "USD"
               ? "Charged directly in US Dollars (USD) via Flutterwave using the configured USD product price."
               : "Charged directly in British Pounds (GBP) via Flutterwave using the configured GBP product price.",
-        autoConverted: false,
+        autoConverted: wasConverted,
       },
     };
   }
@@ -1479,6 +1506,7 @@ export async function initializePaymentTransaction(input: {
   callbackUrl?: string;
   authoritativeAmount?: number;
   authoritativeCurrency?: CurrencyCode;
+  authoritativeAutoConverted?: boolean;
   flutterwavePaymentPlanId?: number;
 }): Promise<
   | { ok: true; duplicateIdempotent: boolean; transaction: PaymentTransactionRecord }
@@ -1595,6 +1623,7 @@ export async function initializePaymentTransaction(input: {
     countryCode: routingCheck.countryCode,
     authoritativeAmount: input.authoritativeAmount,
     authoritativeCurrency: input.authoritativeCurrency,
+    authoritativeAutoConverted: input.authoritativeAutoConverted,
   });
 
   if (!quoteResult.ok) {
@@ -1654,6 +1683,7 @@ export async function initializePaymentTransaction(input: {
           tx_ref: txRef,
           amount: quoteResult.quote.transactionAmount,
           currency: quoteResult.quote.transactionCurrency,
+          payment_options: getFlutterwavePaymentOptionsForCurrency(quoteResult.quote.transactionCurrency),
           redirect_url: safeRedirectUrl,
           ...(typeof input.flutterwavePaymentPlanId === "number" &&
           Number.isInteger(input.flutterwavePaymentPlanId) &&

@@ -258,6 +258,8 @@ export interface AuthoritativeCartPricingResult {
     qty: number;
     unitPrice: number;
     lineTotal: number;
+    autoConverted?: boolean;
+    sourceCurrency?: ActiveCheckoutCurrency;
   }[];
   subtotal: number;
   shippingFee: number;
@@ -265,7 +267,33 @@ export interface AuthoritativeCartPricingResult {
   hasPhysical: boolean;
   hasDigital: boolean;
   hasSubscription: boolean;
-  autoConverted: false;
+  autoConverted: boolean;
+  conversionNote?: string;
+}
+
+export interface FallbackProductPriceRecord {
+  productId: string;
+  title: string;
+  division: "physical" | "digital" | "subscription";
+  priceUsd?: number;
+  prices?: Partial<ProductCurrencyPrices>;
+}
+
+// Authoritative server-side reference FX rates from USD for digital/subscription fallback pricing.
+export const FALLBACK_FX_RATES_FROM_USD: Record<ActiveCheckoutCurrency, number> = {
+  USD: 1,
+  NGN: 1620,
+  GBP: 0.79,
+};
+
+export function convertBetweenActiveCurrencies(
+  amount: number,
+  from: ActiveCheckoutCurrency,
+  to: ActiveCheckoutCurrency,
+): number {
+  if (from === to) return roundForActiveCurrency(amount, to);
+  const amountUsd = amount / FALLBACK_FX_RATES_FROM_USD[from];
+  return roundForActiveCurrency(amountUsd * FALLBACK_FX_RATES_FROM_USD[to], to);
 }
 
 export const INDEPENDENT_SHIPPING_FEES: Record<
@@ -281,15 +309,59 @@ export function roundForActiveCurrency(amount: number, currency: ActiveCheckoutC
   return currency === "NGN" ? Math.round(amount) : Number(amount.toFixed(2));
 }
 
+function resolveLineUnitPrice(
+  configured: ManagedProductPriceRecord | FallbackProductPriceRecord | null,
+  targetCurrency: ActiveCheckoutCurrency,
+  hintDivision?: string,
+): { unitPrice: number; autoConverted: boolean; sourceCurrency: ActiveCheckoutCurrency } | null {
+  if (!configured) return null;
+
+  // 1. Always prefer an explicit configured price in the selected currency first.
+  const explicitTarget = Number(configured.prices?.[targetCurrency]);
+  if (Number.isFinite(explicitTarget) && explicitTarget > 0) {
+    return {
+      unitPrice: roundForActiveCurrency(explicitTarget, targetCurrency),
+      autoConverted: false,
+      sourceCurrency: targetCurrency,
+    };
+  }
+
+  // 2. If no explicit target-currency price is saved, compute a verified server-side
+  //    equivalent from the product's configured base currency or priceUsd.
+  void hintDivision;
+  for (const baseCurr of ["USD", "GBP", "NGN"] as ActiveCheckoutCurrency[]) {
+    const baseVal = Number(configured.prices?.[baseCurr]);
+    if (Number.isFinite(baseVal) && baseVal > 0) {
+      return {
+        unitPrice: convertBetweenActiveCurrencies(baseVal, baseCurr, targetCurrency),
+        autoConverted: baseCurr !== targetCurrency,
+        sourceCurrency: baseCurr,
+      };
+    }
+  }
+  const priceUsd = Number("priceUsd" in configured ? configured.priceUsd : 0);
+  if (Number.isFinite(priceUsd) && priceUsd > 0) {
+    return {
+      unitPrice: convertBetweenActiveCurrencies(priceUsd, "USD", targetCurrency),
+      autoConverted: targetCurrency !== "USD",
+      sourceCurrency: "USD",
+    };
+  }
+
+  return null;
+}
+
 /**
  * Computes authoritative order pricing strictly from backend-configured independent
- * NGN / USD / GBP prices. Never trusts frontend prices and never auto-converts.
+ * NGN / USD / GBP prices (with server-side FX fallback for global digital/subscription
+ * products when an explicit currency price is missing). Never trusts frontend prices.
  */
 export function computeAuthoritativeOrderPrice(params: {
   currency: string;
   cartItems: PricedCartLineInput[];
   shippingMethod?: string;
   discountRatio?: number;
+  fallbackRecords?: Record<string, FallbackProductPriceRecord | null>;
 }): AuthoritativeCartPricingResult | { ok: false; statusCode: number; code: string; error: string } {
   const currency = String(params.currency || "").trim().toUpperCase();
   if (!isActiveCheckoutCurrency(currency)) {
@@ -321,6 +393,8 @@ export function computeAuthoritativeOrderPrice(params: {
   let hasPhysical = false;
   let hasDigital = false;
   let hasSubscription = false;
+  let anyAutoConverted = false;
+  const convertedNotes: string[] = [];
   const lines: AuthoritativeCartPricingResult["lines"] = [];
 
   for (const item of params.cartItems) {
@@ -334,8 +408,17 @@ export function computeAuthoritativeOrderPrice(params: {
         error: `Invalid cart item or quantity for "${productId || "unknown"}".`,
       };
     }
-    const configured = pricingStore.products[productId];
-    if (!configured) {
+
+    const managed = pricingStore.products[productId] || null;
+    const fallback = params.fallbackRecords?.[productId] || null;
+    const mergedRecord: ManagedProductPriceRecord | FallbackProductPriceRecord | null = managed
+      ? {
+          ...managed,
+          ...(fallback && fallback.priceUsd ? { priceUsd: fallback.priceUsd } : {}),
+        }
+      : fallback;
+
+    if (!mergedRecord) {
       return {
         ok: false,
         statusCode: 400,
@@ -343,28 +426,41 @@ export function computeAuthoritativeOrderPrice(params: {
         error: `No server-configured ${currency} price found for product "${productId}".`,
       };
     }
-    const unitPrice = configured.prices[currency];
-    if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
+
+    const resolved = resolveLineUnitPrice(mergedRecord, currency, item.division);
+    if (!resolved || !Number.isFinite(resolved.unitPrice) || resolved.unitPrice <= 0) {
       return {
         ok: false,
         statusCode: 400,
         code: "CURRENCY_PRICE_UNSET",
-        error: `Product "${configured.title}" does not have an approved ${currency} price configured.`,
+        error: `Product "${mergedRecord.title}" does not have an approved ${currency} price configured.`,
       };
     }
+
+    const { unitPrice, autoConverted, sourceCurrency } = resolved;
+    if (autoConverted) {
+      anyAutoConverted = true;
+      convertedNotes.push(
+        `${mergedRecord.title} (${sourceCurrency} → ${currency} at ${FALLBACK_FX_RATES_FROM_USD[currency]}/${FALLBACK_FX_RATES_FROM_USD[sourceCurrency]})`,
+      );
+    }
+
     const lineTotal = roundForActiveCurrency(unitPrice * qty, currency);
     subtotal = roundForActiveCurrency(subtotal + lineTotal, currency);
-    if (configured.division === "physical") hasPhysical = true;
-    if (configured.division === "digital") hasDigital = true;
-    if (configured.division === "subscription") hasSubscription = true;
+    const lineDivision = mergedRecord.division;
+    if (lineDivision === "physical") hasPhysical = true;
+    if (lineDivision === "digital") hasDigital = true;
+    if (lineDivision === "subscription") hasSubscription = true;
 
     lines.push({
-      productId: configured.productId,
-      title: configured.title,
-      division: configured.division,
+      productId: mergedRecord.productId,
+      title: mergedRecord.title,
+      division: lineDivision,
       qty,
       unitPrice,
       lineTotal,
+      autoConverted,
+      sourceCurrency,
     });
   }
 
@@ -386,6 +482,53 @@ export function computeAuthoritativeOrderPrice(params: {
     hasPhysical,
     hasDigital,
     hasSubscription,
-    autoConverted: false,
+    autoConverted: anyAutoConverted,
+    ...(anyAutoConverted ? { conversionNote: convertedNotes.join("; ") } : {}),
   };
+}
+
+/**
+ * Async wrapper that checks server-side fallback stores (unified catalog, digital vault,
+ * subscriptions, and Firestore products via Admin SDK) when a product has no explicit row
+ * in pricingStore yet.
+ */
+export async function computeAuthoritativeOrderPriceAsync(params: {
+  currency: string;
+  cartItems: PricedCartLineInput[];
+  shippingMethod?: string;
+  discountRatio?: number;
+  lookupFallbackProduct?: (productId: string) => Promise<FallbackProductPriceRecord | null>;
+}): Promise<AuthoritativeCartPricingResult | { ok: false; statusCode: number; code: string; error: string }> {
+  const fallbackRecords: Record<string, FallbackProductPriceRecord | null> = {};
+  if (params.lookupFallbackProduct && Array.isArray(params.cartItems)) {
+    const currencyUpper = String(params.currency || "").trim().toUpperCase();
+    const needsLookup = params.cartItems.filter((item) => {
+      const id = String(item?.productId || "").trim();
+      if (!id) return false;
+      const managed = pricingStore.products[id];
+      if (!managed) return true;
+      if (isActiveCheckoutCurrency(currencyUpper)) {
+        const val = Number(managed.prices[currencyUpper]);
+        return !Number.isFinite(val) || val <= 0;
+      }
+      return false;
+    });
+    const uniqueIds = Array.from(new Set(needsLookup.map((i) => String(i.productId).trim())));
+    await Promise.all(
+      uniqueIds.map(async (id) => {
+        try {
+          fallbackRecords[id] = await params.lookupFallbackProduct!(id);
+        } catch {
+          fallbackRecords[id] = null;
+        }
+      }),
+    );
+  }
+  return computeAuthoritativeOrderPrice({
+    currency: params.currency,
+    cartItems: params.cartItems,
+    shippingMethod: params.shippingMethod,
+    discountRatio: params.discountRatio,
+    fallbackRecords,
+  });
 }

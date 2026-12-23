@@ -697,13 +697,16 @@ function getAllUnifiedProductsInternal(): {
 export function getPublicUnifiedDiscoveryCatalog(marketCode?: MarketCode) {
   const { publicItems } = getAllUnifiedProductsInternal();
   if (!marketCode) return publicItems;
-  return publicItems.map((item) => {
+  const visible: UnifiedPublicCatalogItem[] = [];
+  for (const item of publicItems) {
+    // Digital and subscription products are globally accessible and purchasable worldwide.
+    if (item.division === "digital" || item.division === "subscription") {
+      visible.push(item);
+      continue;
+    }
+    // Physical products unavailable/unshippable in the selected market are hidden completely.
     if (item.unavailableMarkets.includes(marketCode)) {
-      return {
-        ...item,
-        inStock: false,
-        availabilityLabel: `Unavailable in ${marketCode}: Market excluded on listing`,
-      };
+      continue;
     }
     const regionalCheck = evaluateRegionalProductAvailability({
       marketCode,
@@ -712,15 +715,16 @@ export function getPublicUnifiedDiscoveryCatalog(marketCode?: MarketCode) {
       basePriceUsd: item.priceUsd,
       title: item.title,
     });
-    return {
+    if (!regionalCheck.available) {
+      continue;
+    }
+    visible.push({
       ...item,
       priceUsd: regionalCheck.effectivePriceUsd,
       inStock: item.inStock && regionalCheck.available,
-      availabilityLabel: regionalCheck.available
-        ? item.availabilityLabel
-        : `Unavailable in ${marketCode}: ${regionalCheck.reason || "Restricted"}`,
-    };
-  });
+    });
+  }
+  return visible;
 }
 
 // ============================================================================
@@ -2075,21 +2079,34 @@ export function compareProductsMatrix(productIds: string[], marketCode?: MarketC
 // ============================================================================
 
 export function validateCheckoutProductIntegrity(items: { productId: string; unitUsd?: number; qty?: number }[], marketCode?: MarketCode) {
-  const catalog = getPublicUnifiedDiscoveryCatalog(marketCode);
-  const byId = new Map(catalog.map((c) => [c.id, c]));
+  const allCatalog = getPublicUnifiedDiscoveryCatalog();
+  const marketCatalog = marketCode ? getPublicUnifiedDiscoveryCatalog(marketCode) : allCatalog;
+  const allById = new Map(allCatalog.map((c) => [c.id, c]));
+  const marketById = new Map(marketCatalog.map((c) => [c.id, c]));
   const issues: { productId: string; reason: string }[] = [];
 
   for (const line of items) {
-    const prod = byId.get(line.productId);
+    const prod = allById.get(line.productId);
     if (!prod) continue; // Handled by existing catalog/supplier validators if not in Phase 26 overlay
-    if (!prod.inStock) {
-      issues.push({ productId: line.productId, reason: `'${prod.title}' is unavailable or out of stock${marketCode ? ` in ${marketCode}` : ""}.` });
+    const marketProd = marketById.get(line.productId);
+    if (prod.division === "physical" && marketCode) {
+      if (prod.unavailableMarkets.includes(marketCode) || !marketProd) {
+        issues.push({
+          productId: line.productId,
+          reason: `'${prod.title}' is unavailable and cannot be shipped to ${marketCode}.`,
+        });
+        continue;
+      }
     }
-    if (typeof line.unitUsd === "number" && Math.abs(line.unitUsd - prod.priceUsd) > 0.01) {
-      issues.push({ productId: line.productId, reason: `Price mismatch for '${prod.title}': expected $${prod.priceUsd.toFixed(2)}, got $${line.unitUsd.toFixed(2)}.` });
+    const effectiveProd = marketProd || prod;
+    if (!effectiveProd.inStock) {
+      issues.push({ productId: line.productId, reason: `'${effectiveProd.title}' is unavailable or out of stock${marketCode ? ` in ${marketCode}` : ""}.` });
     }
-    if (prod.division === "physical" && typeof line.qty === "number" && line.qty > prod.stockCount) {
-      issues.push({ productId: line.productId, reason: `Requested quantity (${line.qty}) exceeds available stock (${prod.stockCount}) for '${prod.title}'.` });
+    if (typeof line.unitUsd === "number" && Math.abs(line.unitUsd - effectiveProd.priceUsd) > 0.01) {
+      issues.push({ productId: line.productId, reason: `Price mismatch for '${effectiveProd.title}': expected $${effectiveProd.priceUsd.toFixed(2)}, got $${line.unitUsd.toFixed(2)}.` });
+    }
+    if (effectiveProd.division === "physical" && typeof line.qty === "number" && line.qty > effectiveProd.stockCount) {
+      issues.push({ productId: line.productId, reason: `Requested quantity (${line.qty}) exceeds available stock (${effectiveProd.stockCount}) for '${effectiveProd.title}'.` });
     }
   }
 

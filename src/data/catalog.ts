@@ -974,6 +974,7 @@ export interface PaymentProviderCapability {
   settlementCurrencies: CurrencyCode[];
   settlementNotes: string;
   paymentMethods: string[];
+  paymentOptionsByCurrency?: Record<string, string>;
   supportsRefunds: boolean;
   supportsRecurring: boolean;
   webhookSignatureHeader: string;
@@ -1588,5 +1589,48 @@ export function normalizeAndValidateInternationalPhone(
   }
 
   return { valid: true, e164, dialCode: normalizedDial };
+}
+
+export const ACTIVE_FX_RATES_FROM_USD: Record<'NGN' | 'USD' | 'GBP', number> = {
+  USD: 1,
+  NGN: 1620,
+  GBP: 0.79,
+};
+
+export function convertActiveCurrencyAmount(
+  amount: number,
+  from: 'NGN' | 'USD' | 'GBP',
+  to: 'NGN' | 'USD' | 'GBP',
+): number {
+  if (from === to) {
+    return to === 'NGN' ? Math.round(amount) : Number(amount.toFixed(2));
+  }
+  const usd = amount / ACTIVE_FX_RATES_FROM_USD[from];
+  const converted = usd * ACTIVE_FX_RATES_FROM_USD[to];
+  return to === 'NGN' ? Math.round(converted) : Number(converted.toFixed(2));
+}
+
+export function currencyToMarketCode(code: CurrencyCode): 'NG' | 'UK' | 'US' {
+  if (code === 'NGN') return 'NG';
+  if (code === 'GBP') return 'UK';
+  return 'US';
+}
+
+/**
+ * Digital and subscription products are globally visible & purchasable in every country.
+ * Physical products unavailable/unshippable in the visitor's selected market are hidden completely.
+ */
+export function isProductVisibleInMarket(product: ProductItem, curr: CurrencyCode): boolean {
+  if (product.status === 'hidden') return false;
+  if (product.division === 'digital' || product.division === 'subscription') {
+    return true;
+  }
+  if (Array.isArray(product.unavailableMarkets) && product.unavailableMarkets.length > 0) {
+    const market = currencyToMarketCode(curr);
+    if (product.unavailableMarkets.includes(market)) {
+      return false;
+    }
+  }
+  return true;
 }
 
