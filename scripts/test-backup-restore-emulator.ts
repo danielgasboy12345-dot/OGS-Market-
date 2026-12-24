@@ -242,9 +242,10 @@ async function runTests() {
       assert.throws(() => assertNonProductionTarget("non-demo-project", true), /demo-/);
 
       // CLI backup refuses single-hyphen typo without touching network/production
+      const tsxCli = path.resolve("node_modules", "tsx", "dist", "cli.mjs");
       const cliFail = spawnSync(
-        "npx",
-        ["tsx", "scripts/backup-firestore-encrypted.ts", "--confirm-project=ogs-market-live"],
+        process.execPath,
+        [tsxCli, "scripts/backup-firestore-encrypted.ts", "--confirm-project=ogs-market-live"],
         { encoding: "utf8" },
       );
       assert.notEqual(cliFail.status, 0);

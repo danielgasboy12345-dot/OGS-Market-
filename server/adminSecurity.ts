@@ -286,7 +286,9 @@ export interface AdminSecurityAuditEvent {
     | "product_intel_ai_generated"
     | "product_intel_category_approved"
     | "product_intel_media_updated"
-    | "push_subscription_updated";
+    | "push_subscription_updated"
+    | "refund_requested"
+    | "refund_status_transition";
   severity: "info" | "warning" | "high" | "critical";
   actorEmail: string;
   ipMasked: string;

@@ -18,6 +18,13 @@ import {
   SERVER_COLLECTIONS,
   setDurableDoc,
 } from "./firebaseDurable.ts";
+import {
+  atomicGrantDigitalDelivery,
+  atomicRedeemDigitalDownloadQuota,
+  getActiveCoordinatorDb,
+  isEphemeralTmpAllowed,
+} from "./durableCoordinator.ts";
+import { readPrivateDigitalBlob, savePrivateDigitalBlob } from "./digitalObjectStore.ts";
 
 export type DigitalPublicationStatus = "draft" | "published" | "unpublished" | "archived";
 
@@ -42,6 +49,8 @@ export interface DigitalVersionEntry {
   firebaseStoragePath?: string;
   firebaseStorageBucket?: string;
   firebaseStorageSynced: boolean;
+  blobId?: string;
+  blobBackend?: "firestore_chunked_encrypted" | "local_dev_vault" | "external_object_store";
   uploadedAt: string;
   uploadedBy: string;
   releaseNotes?: string;
@@ -67,6 +76,8 @@ export interface DigitalProductRecord {
   firebaseStoragePath?: string;
   firebaseStorageBucket?: string;
   firebaseStorageSynced: boolean;
+  blobId?: string;
+  blobBackend?: "firestore_chunked_encrypted" | "local_dev_vault" | "external_object_store";
   maxDownloads: number;
   linkTtlMinutes: number;
   versionHistory: DigitalVersionEntry[];
@@ -449,9 +460,13 @@ function saveStore() {
       scheduleDurableStoreSave("digital_store", digitalStore);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[digital] Refusing ephemeral /tmp write in production because durable Firestore is unavailable.");
+      return;
+    }
     fs.writeFileSync(STORE_FILE, JSON.stringify(digitalStore, null, 2), "utf8");
   } catch {
-    // Best-effort tmp persistence only when FIREBASE_SERVICE_ACCOUNT_JSON is not yet configured
+    // Best-effort tmp persistence only in local non-production sandbox
   }
 }
 
@@ -740,11 +755,46 @@ export async function uploadDigitalProductFile(params: {
     }
   }
 
-  const saved = writeVaultFile(product.id, nextVersion, validation.safeFileName, params.buffer);
+  let vaultRelativePath = "";
+  let checksumSha256 = crypto.createHash("sha256").update(params.buffer).digest("hex");
+  let blobId: string | undefined;
+  let blobBackend: DigitalVersionEntry["blobBackend"];
+
+  if (getActiveCoordinatorDb()) {
+    const blobSaved = await savePrivateDigitalBlob({
+      productId: product.id,
+      version: nextVersion,
+      fileName: validation.safeFileName,
+      mimeType: params.mimeType || validation.spec.mimes[0] || "application/octet-stream",
+      buffer: params.buffer,
+    });
+    if (!blobSaved.ok) {
+      return {
+        ok: false,
+        statusCode: blobSaved.code === "FILE_TOO_LARGE_FOR_SPARK" ? 413 : 503,
+        error: blobSaved.error,
+      };
+    }
+    blobId = blobSaved.blobId;
+    checksumSha256 = blobSaved.checksumSha256;
+    blobBackend = blobSaved.backend;
+  } else if (!isEphemeralTmpAllowed()) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: "Durable private storage is unavailable in production; refusing ephemeral /tmp upload.",
+    };
+  } else {
+    const saved = writeVaultFile(product.id, nextVersion, validation.safeFileName, params.buffer);
+    vaultRelativePath = saved.relativePath;
+    checksumSha256 = saved.checksumSha256;
+    blobBackend = "local_dev_vault";
+  }
+
   const storagePath =
     params.firebaseStoragePath || `digital-products/${product.id}/v-${nextVersion}/${validation.safeFileName}`;
   const storageBucket = params.firebaseStorageBucket;
-  const storageSynced = false; // Firebase Storage disabled on Spark plan; binary stored in private server vault.
+  const storageSynced = false; // Firebase Storage disabled on Spark plan; encrypted chunks live in Firestore or dev vault.
 
   const now = new Date().toISOString();
   const verEntry: DigitalVersionEntry = {
@@ -752,11 +802,13 @@ export async function uploadDigitalProductFile(params: {
     fileName: validation.safeFileName,
     mimeType: params.mimeType || validation.spec.mimes[0] || "application/octet-stream",
     fileSizeBytes: params.buffer.length,
-    checksumSha256: saved.checksumSha256,
-    vaultRelativePath: saved.relativePath,
+    checksumSha256,
+    vaultRelativePath,
     firebaseStoragePath: storagePath,
     firebaseStorageBucket: storageBucket,
     firebaseStorageSynced: storageSynced,
+    blobId,
+    blobBackend,
     uploadedAt: now,
     uploadedBy: params.adminEmail,
     releaseNotes: params.releaseNotes?.trim().slice(0, 300),
@@ -771,6 +823,8 @@ export async function uploadDigitalProductFile(params: {
   product.firebaseStoragePath = verEntry.firebaseStoragePath;
   product.firebaseStorageBucket = verEntry.firebaseStorageBucket;
   product.firebaseStorageSynced = verEntry.firebaseStorageSynced;
+  product.blobId = verEntry.blobId;
+  product.blobBackend = verEntry.blobBackend;
   product.formatFamily = validation.spec.family;
   product.updatedAt = now;
   product.versionHistory.unshift(verEntry);
@@ -882,8 +936,11 @@ export async function grantDigitalDeliveryForVerifiedOrder(params: {
       continue;
     }
 
-    const hasFile = Boolean(prod.vaultRelativePath && fs.existsSync(resolveVaultPathSafely(prod.vaultRelativePath)));
-    const delivery: DigitalDeliveryRecord = {
+    const hasFile = Boolean(
+      prod.blobId ||
+        (prod.vaultRelativePath && fs.existsSync(resolveVaultPathSafely(prod.vaultRelativePath))),
+    );
+    const deliveryCandidate: DigitalDeliveryRecord = {
       deliveryId: `DEL-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`,
       orderRef: params.orderRef,
       txRef: params.txRef,
@@ -904,14 +961,34 @@ export async function grantDigitalDeliveryForVerifiedOrder(params: {
       updatedAt: now,
     };
 
+    const atomicGrant = await atomicGrantDigitalDelivery({
+      orderRef: params.orderRef,
+      productId: prod.id,
+      deliveryRecord: deliveryCandidate as unknown as Record<string, unknown> & { deliveryId: string },
+    });
+    if (atomicGrant.mode === "error") {
+      appendDigitalAudit(
+        "digital-delivery",
+        "DIGITAL_DELIVERY_TX_ERROR",
+        params.orderRef,
+        `Atomic entitlement transaction failed for ${prod.id}: ${atomicGrant.error}`,
+      );
+      continue;
+    }
+    if (atomicGrant.mode === "committed" && !atomicGrant.created) {
+      duplicateSkipped++;
+      continue;
+    }
+    const delivery = atomicGrant.record as unknown as DigitalDeliveryRecord;
+
     if (!hasFile) {
       delivery.emailStatus = "failed";
-      delivery.emailDetail = "Product file binary missing from private vault; delivery flagged for admin attention.";
+      delivery.emailDetail = "Product file binary missing from durable storage; delivery flagged for admin attention.";
       appendDigitalAudit(
         "digital-delivery",
         "DIGITAL_DELIVERY_FAILED_NO_FILE",
         delivery.deliveryId,
-        `Delivery ${delivery.deliveryId} for ${prod.title} marked failed because vault binary is missing.`,
+        `Delivery ${delivery.deliveryId} for ${prod.title} marked failed because file binary is missing.`,
       );
     }
 
@@ -1397,8 +1474,114 @@ export function redeemSignedDownloadToken(token: string):
   };
 }
 
-export async function fetchPrivateDigitalStorageBuffer(_storagePath?: string): Promise<Buffer | null> {
-  // Firebase Storage is intentionally disabled on Spark plan.
+export async function redeemSignedDownloadTokenAtomic(token: string): Promise<
+  | {
+      ok: true;
+      filePath: string;
+      storagePath?: string;
+      blobId?: string;
+      fileName: string;
+      mimeType: string;
+      fileSizeBytes: number;
+      delivery: DigitalDeliveryRecord;
+      version: string;
+    }
+  | { ok: false; statusCode: number; code: string; error: string }
+> {
+  const verified = verifySignedDownloadToken(token);
+  if (!verified.ok) {
+    return redeemSignedDownloadToken(token);
+  }
+
+  const payload = verified.payload;
+  const localDelivery = digitalStore.deliveries.find((d) => d.deliveryId === payload.d);
+  const product = digitalStore.products.find((p) => p.id === (localDelivery?.productId || payload.p));
+  if (!product) {
+    return { ok: false, statusCode: 404, code: "PRODUCT_NOT_FOUND", error: "Digital product record missing." };
+  }
+  if (product.status === "archived") {
+    return { ok: false, statusCode: 403, code: "PRODUCT_ARCHIVED", error: "Product has been archived." };
+  }
+
+  const versionSpec =
+    product.versionHistory.find((v) => v.version === payload.v) || product.versionHistory[0];
+  const relPath = versionSpec?.vaultRelativePath || product.vaultRelativePath;
+  const blobId = versionSpec?.blobId || product.blobId;
+  const fileName = versionSpec?.fileName || product.fileName || `${product.id}.bin`;
+  const mimeType = versionSpec?.mimeType || product.mimeType || "application/octet-stream";
+  const syncedStoragePath = versionSpec?.firebaseStorageSynced
+    ? versionSpec.firebaseStoragePath
+    : product.firebaseStorageSynced
+      ? product.firebaseStoragePath
+      : undefined;
+
+  if (!relPath && !blobId && !syncedStoragePath) {
+    return { ok: false, statusCode: 404, code: "FILE_MISSING", error: "Digital product file has not been uploaded yet." };
+  }
+
+  const absPath = relPath && isEphemeralTmpAllowed() ? resolveVaultPathSafely(relPath) : "";
+  const localExists = Boolean(absPath && fs.existsSync(absPath));
+  if (!localExists && !blobId && !syncedStoragePath) {
+    return { ok: false, statusCode: 404, code: "FILE_MISSING", error: "Stored digital binary missing from durable storage." };
+  }
+
+  const quotaResult = await atomicRedeemDigitalDownloadQuota({
+    deliveryId: payload.d,
+    fallbackRecord: localDelivery as unknown as Record<string, unknown> | undefined,
+  });
+
+  if (quotaResult.mode === "local_only") {
+    return redeemSignedDownloadToken(token);
+  }
+  if (!quotaResult.ok) {
+    const code = quotaResult.mode === "error" ? "STORAGE_UNAVAILABLE" : quotaResult.code;
+    const statusCode = code === "NOT_FOUND" ? 404 : code === "STORAGE_UNAVAILABLE" ? 503 : 403;
+    return { ok: false, statusCode, code, error: quotaResult.error };
+  }
+
+  const delivery = (localDelivery || (quotaResult.record as unknown as DigitalDeliveryRecord));
+  if (localDelivery) {
+    localDelivery.downloadsUsed = quotaResult.downloadsUsed;
+    localDelivery.lastDownloadAt = String(quotaResult.record.lastDownloadAt || new Date().toISOString());
+    localDelivery.updatedAt = localDelivery.lastDownloadAt;
+  }
+
+  const fileSizeBytes = localExists
+    ? fs.statSync(absPath).size
+    : Number(versionSpec?.fileSizeBytes || product.fileSizeBytes || 0);
+
+  recordDownloadEvent({
+    deliveryId: delivery.deliveryId,
+    orderRef: delivery.orderRef,
+    userId: delivery.userId,
+    customerEmail: delivery.customerEmail,
+    productId: delivery.productId,
+    productTitle: delivery.productTitle,
+    version: payload.v,
+    fileName,
+    outcome: "completed",
+    detail: `Served ${fileName} (v${payload.v}) • download ${quotaResult.downloadsUsed} of ${quotaResult.maxDownloads}.`,
+  });
+
+  return {
+    ok: true,
+    filePath: localExists ? absPath : "",
+    storagePath: syncedStoragePath,
+    blobId,
+    fileName,
+    mimeType,
+    fileSizeBytes,
+    delivery,
+    version: payload.v,
+  };
+}
+
+export async function fetchPrivateDigitalStorageBuffer(storagePathOrBlobId?: string): Promise<Buffer | null> {
+  if (!storagePathOrBlobId) return null;
+  if (storagePathOrBlobId.startsWith("blob_")) {
+    return readPrivateDigitalBlob({ blobId: storagePathOrBlobId });
+  }
+  // External Firebase Storage bucket remains intentionally disabled on Spark plan.
   return null;
 }
 

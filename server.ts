@@ -54,6 +54,7 @@ import {
   executeWorkflow,
   getAutomationOverview,
   retryFailureQueueItem,
+  runDueScheduledWorkflows,
   startAutomationScheduler,
   updateWorkflowConfig,
 } from "./server/automation.ts";
@@ -213,6 +214,7 @@ import {
   getPaymentMerchantReadinessReport,
   getTransactionForFulfilmentCheck,
   initializePaymentTransaction,
+  listVerifiedPaidTransactions,
   processWebhookEvent,
   recordOrderSyncOutcome,
   createFlutterwavePaymentPlan,
@@ -281,6 +283,7 @@ import {
   getPublicDigitalCatalog,
   grantDigitalDeliveryForVerifiedOrder,
   redeemSignedDownloadToken,
+  redeemSignedDownloadTokenAtomic,
   revokeDigitalDeliveriesForOrder,
   toggleDigitalDeliveryAccess,
   uploadDigitalProductFile,
@@ -294,13 +297,26 @@ import {
   hydrateAllDurableStores,
   isDurableFirestoreReady,
   recordOrderCancellationRequest,
+  SERVER_COLLECTIONS,
   verifyDurableDatabaseAvailable,
 } from "./server/firebaseDurable.ts";
+import {
+  createAuthoritativeRefundRequest,
+  submitAuthoritativeReview,
+  transitionRefundStatusAtomic,
+  type RefundLifecycleStatus,
+} from "./server/reviewsAndRefunds.ts";
+import {
+  getWindowBucket,
+  processQueuedJobAtomically,
+  runScheduledJobWithLock,
+  verifyCronSecretHeader,
+} from "./server/cronScheduler.ts";
 import type {
   DigitalFormatFamily,
   DigitalPublicationStatus,
 } from "./server/digital.ts";
-import { getEmailServiceStatus } from "./server/email.ts";
+import { getEmailServiceStatus, sendMarketingEmail } from "./server/email.ts";
 import {
   activateSubscriptionsForVerifiedOrder,
   adminRetryFailedSubscription,
@@ -1772,51 +1788,69 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       return;
     }
 
-    // Authoritative backend price validation (prevents frontend price/currency manipulation)
-    let authoritativeAmount: number | undefined;
-    let authoritativeCurrency: CurrencyCode | undefined;
-    let authoritativeAutoConverted = false;
-    let validatedSubtotalUsd = Number(body.subtotalUsd || 0);
-    let validatedShippingUsd = Number(body.shippingUsd || 0);
-    let validatedDiscountUsd = Number(body.discountUsd || 0);
-    let validatedTaxUsd = Number(body.taxUsd || 0);
-    let validatedTotalUsd = Number(body.totalUsd || 0);
-    let validatedTitles = Array.isArray(body.itemTitles) && body.itemTitles.length > 0 ? body.itemTitles : ["OGS Market Order"];
-    let validatedDivisions = Array.isArray(body.divisions) && body.divisions.length > 0 ? body.divisions : ["physical"];
-
-    if (Array.isArray(body.cartItems) && body.cartItems.length > 0) {
-      const priced = await computeAuthoritativeOrderPriceAsync({
-        currency: selectedCurrency,
-        cartItems: body.cartItems,
-        shippingMethod: body.shippingMethod,
-        lookupFallbackProduct: lookupServerFallbackProduct,
+    // Authoritative backend price & entitlement validation (never trust client totals or item lists)
+    if (!Array.isArray(body.cartItems) || body.cartItems.length === 0) {
+      res.status(400).json({
+        code: "EMPTY_CART",
+        error: "Cart items are required for authoritative server-side price validation.",
       });
-      if (!priced.ok) {
-        recordServerError("/api/payments/initialize", priced.statusCode, priced.error);
-        res.status(priced.statusCode).json({ code: priced.code, error: priced.error });
-        return;
-      }
-      if (
-        typeof body.expectedTransactionAmount === "number" &&
-        Math.abs(body.expectedTransactionAmount - priced.total) > 0.02
-      ) {
-        res.status(400).json({
-          code: "PRICE_MANIPULATION_DETECTED",
-          error: `Submitted amount (${body.expectedTransactionAmount} ${selectedCurrency}) does not match configured server price (${priced.total} ${priced.currency}).`,
-        });
-        return;
-      }
-      authoritativeAmount = priced.total;
-      authoritativeCurrency = priced.currency;
-      authoritativeAutoConverted = priced.autoConverted;
-      validatedSubtotalUsd = priced.subtotal;
-      validatedShippingUsd = priced.shippingFee;
-      validatedDiscountUsd = 0;
-      validatedTaxUsd = 0;
-      validatedTotalUsd = priced.total;
-      validatedTitles = priced.lines.map((l) => l.title);
-      validatedDivisions = Array.from(new Set(priced.lines.map((l) => l.division)));
+      return;
     }
+
+    const priced = await computeAuthoritativeOrderPriceAsync({
+      currency: selectedCurrency,
+      cartItems: body.cartItems,
+      shippingMethod: body.shippingMethod,
+      lookupFallbackProduct: lookupServerFallbackProduct,
+    });
+    if (!priced.ok) {
+      recordServerError("/api/payments/initialize", priced.statusCode, priced.error);
+      res.status(priced.statusCode).json({ code: priced.code, error: priced.error });
+      return;
+    }
+    if (
+      typeof body.expectedTransactionAmount === "number" &&
+      Math.abs(body.expectedTransactionAmount - priced.total) > 0.02
+    ) {
+      res.status(400).json({
+        code: "PRICE_MANIPULATION_DETECTED",
+        error: `Submitted amount (${body.expectedTransactionAmount} ${selectedCurrency}) does not match configured server price (${priced.total} ${priced.currency}).`,
+      });
+      return;
+    }
+
+    const authoritativeAmount = priced.total;
+    const authoritativeCurrency: CurrencyCode = priced.currency;
+    const authoritativeAutoConverted = priced.autoConverted;
+    const validatedSubtotalUsd = priced.subtotal;
+    const validatedShippingUsd = priced.shippingFee;
+    const validatedDiscountUsd = 0;
+    const validatedTaxUsd = 0;
+    const validatedTotalUsd = priced.total;
+    const validatedTitles = priced.lines.map((l) => l.title);
+    const validatedDivisions = Array.from(new Set(priced.lines.map((l) => l.division)));
+
+    const activationEmailByProduct = new Map<string, string>();
+    if (Array.isArray(body.subscriptionItems)) {
+      for (const s of body.subscriptionItems) {
+        if (s && typeof s.productId === "string" && typeof s.activationEmail === "string" && s.activationEmail.includes("@")) {
+          activationEmailByProduct.set(s.productId.trim(), s.activationEmail.trim().slice(0, 160));
+        }
+      }
+    }
+    const validatedDigitalItems = priced.lines
+      .filter((l) => l.division === "digital")
+      .map((l) => ({ productId: l.productId, title: l.title, qty: l.qty }));
+    const validatedSubscriptionItems = priced.lines
+      .filter((l) => l.division === "subscription")
+      .map((l) => ({
+        productId: l.productId,
+        title: l.title,
+        qty: l.qty,
+        ...(activationEmailByProduct.get(l.productId)
+          ? { activationEmail: activationEmailByProduct.get(l.productId) }
+          : {}),
+      }));
 
     const result = await initializePaymentTransaction({
       idempotencyKey: body.idempotencyKey,
@@ -1837,8 +1871,8 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       totalUsd: validatedTotalUsd,
       itemTitles: validatedTitles,
       divisions: validatedDivisions,
-      digitalItems: Array.isArray(body.digitalItems) ? body.digitalItems : undefined,
-      subscriptionItems: Array.isArray(body.subscriptionItems) ? body.subscriptionItems : undefined,
+      digitalItems: validatedDigitalItems.length > 0 ? validatedDigitalItems : undefined,
+      subscriptionItems: validatedSubscriptionItems.length > 0 ? validatedSubscriptionItems : undefined,
       shippingMethod: String(body.shippingMethod || "Standard Tracked International"),
       shippingAddressSummary: String(body.shippingAddressSummary || "Customer Address"),
       callbackUrl: body.callbackUrl,
@@ -1941,15 +1975,12 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
             countryCode: verification.transaction.countryCode,
             shippingMethod: verification.transaction.shippingMethod,
             shippingAddressSummary: verification.transaction.shippingAddressSummary,
-            items:
-              Array.isArray(body.physicalItems) && body.physicalItems.length > 0
-                ? body.physicalItems
-                : verification.transaction.itemTitles.map((t) => ({
-                    productId: t.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
-                    title: t,
-                    qty: 1,
-                    division: "physical",
-                  })),
+            items: verification.transaction.itemTitles.map((t) => ({
+              productId: t.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+              title: t,
+              qty: 1,
+              division: "physical",
+            })),
           });
           if (autoOut.attempted && !autoOut.submitted) {
             syncOperationalNotifications(recentServerErrors);
@@ -1968,10 +1999,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
           verifiedByServer: verification.transaction.verifiedByServer,
           paymentStatus: verification.transaction.status,
           itemTitles: verification.transaction.itemTitles,
-          digitalItems:
-            Array.isArray(body.digitalItems) && body.digitalItems.length > 0
-              ? body.digitalItems
-              : verification.transaction.digitalItems,
+          digitalItems: verification.transaction.digitalItems,
         });
       }
       if (verification.transaction.fulfilment.hasSubscription) {
@@ -1984,10 +2012,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
           verifiedByServer: verification.transaction.verifiedByServer,
           paymentStatus: verification.transaction.status,
           itemTitles: verification.transaction.itemTitles,
-          subscriptionItems:
-            Array.isArray(body.subscriptionItems) && body.subscriptionItems.length > 0
-              ? body.subscriptionItems
-              : verification.transaction.subscriptionItems,
+          subscriptionItems: verification.transaction.subscriptionItems,
         });
       }
     } else if (!verification.verified && verification.status !== "pending") {
@@ -2391,6 +2416,296 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     syncOperationalNotifications(recentServerErrors);
     res.status(201).json(outcome);
   });
+
+  // =========================================================================
+  // PHASE 1H: SERVER-AUTHORITATIVE REVIEWS, REFUNDS & SERVERLESS CRON RUNNER
+  // =========================================================================
+
+  app.post("/api/reviews", async (req: AuthenticatedRequest, res: Response) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const rl = checkRateLimit(`reviews:${ip}`, 10, 10 * 60 * 1000);
+    if (!rl.allowed) {
+      res.status(429).json({ ok: false, error: "Too many review submissions. Please wait a few minutes." });
+      return;
+    }
+    const decoded = await resolveOptionalUser(req);
+    if (!decoded || !decoded.uid || !decoded.email_verified) {
+      res.status(401).json({ ok: false, error: "Verified account sign-in is required to submit a review." });
+      return;
+    }
+    const body = (req.body || {}) as {
+      productId?: string;
+      productTitle?: string;
+      rating?: number;
+      title?: string;
+      comment?: string;
+      orderRef?: string;
+    };
+    const outcome = await submitAuthoritativeReview({
+      userId: decoded.uid,
+      userEmail: String(decoded.email || ""),
+      authorName: String(decoded.name || decoded.email?.split("@")[0] || "OGS Customer"),
+      productId: String(body.productId || ""),
+      productTitle: typeof body.productTitle === "string" ? body.productTitle : undefined,
+      rating: Number(body.rating),
+      title: String(body.title || ""),
+      comment: String(body.comment || ""),
+      orderRef: typeof body.orderRef === "string" ? body.orderRef : undefined,
+      checkServerPurchaseEligibility: async ({ userId, userEmail, productId, productTitle }) => {
+        const normEmail = userEmail.trim().toLowerCase();
+        const targetId = productId.trim().toLowerCase();
+        const targetTitle = (productTitle || "").trim().toLowerCase();
+        // 1. Check verified payment ledger transactions
+        const paidTxs = listVerifiedPaidTransactions();
+        const matchedLedger = paidTxs.some((tx) => {
+          const ownsTx =
+            (tx.userId && tx.userId === userId) ||
+            (normEmail && tx.customerEmail && tx.customerEmail.toLowerCase() === normEmail);
+          if (!ownsTx) return false;
+          const digitalMatch = (tx.digitalItems || []).some(
+            (item) => String(item.productId || "").trim().toLowerCase() === targetId,
+          );
+          const subMatch = (tx.subscriptionItems || []).some(
+            (item) => String(item.productId || "").trim().toLowerCase() === targetId,
+          );
+          const titleMatch =
+            Boolean(targetTitle) &&
+            (tx.itemTitles || []).some((t) => String(t || "").trim().toLowerCase() === targetTitle);
+          return digitalMatch || subMatch || titleMatch;
+        });
+        if (matchedLedger) return true;
+        // 2. Fallback check against durable Firestore `orders` collection owned by userId
+        const { db } = getDurableFirebaseResources();
+        if (db) {
+          try {
+            const snap = await db
+              .collection(SERVER_COLLECTIONS.orders)
+              .where("userId", "==", userId)
+              .limit(40)
+              .get();
+            for (const docSnap of snap.docs) {
+              const ord = docSnap.data() as {
+                paymentStatus?: string;
+                itemTitles?: string[];
+                items?: Array<{ productId?: string; id?: string; title?: string }>;
+              };
+              const paid =
+                ord.paymentStatus === "paid" ||
+                ord.paymentStatus === "succeeded" ||
+                ord.paymentStatus === "completed";
+              if (!paid) continue;
+              if (
+                Array.isArray(ord.items) &&
+                ord.items.some(
+                  (it) =>
+                    String(it.productId || it.id || "").trim().toLowerCase() === targetId ||
+                    (targetTitle && String(it.title || "").trim().toLowerCase() === targetTitle),
+                )
+              ) {
+                return true;
+              }
+              if (
+                targetTitle &&
+                Array.isArray(ord.itemTitles) &&
+                ord.itemTitles.some((t) => String(t || "").trim().toLowerCase() === targetTitle)
+              ) {
+                return true;
+              }
+            }
+          } catch {
+            // Leave verifiedPurchase=false on lookup error
+          }
+        }
+        return false;
+      },
+    });
+    if (!outcome.ok) {
+      res.status(outcome.statusCode).json({ ok: false, code: outcome.code, error: outcome.error });
+      return;
+    }
+    res.status(201).json(outcome);
+  });
+
+  app.post("/api/refunds", async (req: AuthenticatedRequest, res: Response) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const rl = checkRateLimit(`refunds:${ip}`, 10, 10 * 60 * 1000);
+    if (!rl.allowed) {
+      res.status(429).json({ ok: false, error: "Too many refund requests. Please wait a few minutes." });
+      return;
+    }
+    const decoded = await resolveOptionalUser(req);
+    if (!decoded || !decoded.uid || !decoded.email_verified) {
+      res.status(401).json({ ok: false, error: "Verified account sign-in is required to request a refund." });
+      return;
+    }
+    const body = (req.body || {}) as {
+      orderRef?: string;
+      itemTitle?: string;
+      market?: string;
+      reason?: string;
+      amountUsd?: number;
+    };
+    const outcome = await createAuthoritativeRefundRequest({
+      userId: decoded.uid,
+      userEmail: String(decoded.email || ""),
+      customerName: String(decoded.name || decoded.email?.split("@")[0] || "OGS Customer"),
+      orderRef: String(body.orderRef || ""),
+      itemTitle: String(body.itemTitle || "Order item"),
+      market: String(body.market || "NGN"),
+      reason: String(body.reason || ""),
+      amountUsd: Number(body.amountUsd),
+      fallbackOrderLookup: (ref) => {
+        const tx = getTransactionForFulfilmentCheck(ref);
+        if (!tx) return null;
+        return {
+          userId: tx.userId,
+          customerEmail: tx.customerEmail,
+          totalUsd: tx.totalUsd,
+          paymentStatus: tx.status,
+        };
+      },
+    });
+    if (!outcome.ok) {
+      res.status(outcome.statusCode).json({ ok: false, code: outcome.code, error: outcome.error });
+      return;
+    }
+    await recordSecurityAuditAsync({
+      eventType: "refund_requested",
+      severity: "info",
+      actorEmail: String(decoded.email || decoded.uid),
+      req,
+      detail: `Customer submitted refund request ${outcome.refund.refundRef} for order ${outcome.refund.orderRef} ($${outcome.refund.amountUsd.toFixed(2)}).`,
+    }).catch(() => {});
+    res.status(201).json(outcome);
+  });
+
+  app.post(
+    "/api/admin/refunds/:refundRef/transition",
+    requireStepUpAdmin,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const refundRef = String(req.params.refundRef || "").trim();
+      const body = (req.body || {}) as { status?: string; note?: string };
+      const targetStatus = String(body.status || "").trim() as RefundLifecycleStatus;
+      const allowedTargets: RefundLifecycleStatus[] = ["approved", "rejected", "processed", "failed"];
+      if (!allowedTargets.includes(targetStatus)) {
+        res.status(400).json({
+          ok: false,
+          code: "INVALID_STATUS",
+          error: "Status must be one of: approved, rejected, processed, failed.",
+        });
+        return;
+      }
+      const adminEmail = req.decodedToken?.email || SUPER_ADMIN_EMAIL;
+      const outcome = await transitionRefundStatusAtomic({
+        refundRef,
+        targetStatus,
+        adminEmail,
+        note: typeof body.note === "string" ? body.note : undefined,
+      });
+      if (!outcome.ok) {
+        res.status(outcome.statusCode).json({ ok: false, code: outcome.code, error: outcome.error });
+        return;
+      }
+      await recordSecurityAuditAsync({
+        eventType: "refund_status_transition",
+        severity: targetStatus === "processed" ? "warning" : "info",
+        actorEmail: adminEmail,
+        req,
+        detail: `Transitioned refund ${refundRef} to '${targetStatus}'.`,
+      }).catch(() => {});
+      res.json(outcome);
+    },
+  );
+
+  // Serverless-safe cron runner protected strictly by CRON_SECRET (fails closed if unset).
+  const handleCronRun = async (req: Request, res: Response) => {
+    const authHeader =
+      (typeof req.headers.authorization === "string" ? req.headers.authorization : undefined) ||
+      (typeof req.headers["x-cron-secret"] === "string" ? req.headers["x-cron-secret"] : undefined);
+    const auth = verifyCronSecretHeader(authHeader);
+    if (!auth.ok) {
+      res.status(auth.statusCode).json({ ok: false, error: auth.error });
+      return;
+    }
+
+    const bucket15m = getWindowBucket(15);
+    const results: Record<string, unknown> = {};
+
+    results.subscription_renewals = await runScheduledJobWithLock({
+      jobName: "subscription_renewals",
+      windowBucket: bucket15m,
+      handler: async () => {
+        const resSub = await evaluateSubscriptionLifecycle({ actor: "cron-runner" });
+        return resSub as unknown as Record<string, unknown>;
+      },
+    });
+
+    results.abandoned_carts = await runScheduledJobWithLock({
+      jobName: "abandoned_carts",
+      windowBucket: bucket15m,
+      handler: async () => {
+        const overview = getAdminMarketingOverview();
+        const eligible = (overview.abandonedCarts || []).filter((c) => c.status !== "recovered" && c.hasEmail).slice(0, 10);
+        return { scanned: eligible.length, note: "Read-only scan; automatic outreach requires explicit campaign opt-in." };
+      },
+    });
+
+    results.automation_workflows = await runScheduledJobWithLock({
+      jobName: "automation_workflows",
+      windowBucket: bucket15m,
+      handler: async () => {
+        const resAuto = await runDueScheduledWorkflows();
+        return resAuto as unknown as Record<string, unknown>;
+      },
+    });
+
+    results.notification_email_queue = await runScheduledJobWithLock({
+      jobName: "notification_email_queue",
+      windowBucket: bucket15m,
+      handler: async () => {
+        const { db } = getDurableFirebaseResources();
+        if (!db) return { processed: 0, note: "Firestore unavailable" };
+        const pendingSnap = await db
+          .collection(SERVER_COLLECTIONS.jobQueue)
+          .where("status", "in", ["pending", "failed_retryable"])
+          .limit(15)
+          .get();
+        let processed = 0;
+        let failed = 0;
+        for (const docSnap of pendingSnap.docs) {
+          const outcome = await processQueuedJobAtomically({
+            jobId: docSnap.id,
+            handler: async (job) => {
+              if (job.jobType === "email" && typeof job.payload.recipientEmail === "string") {
+                await sendMarketingEmail({
+                  template:
+                    (job.payload.template as "marketing_welcome" | "marketing_abandoned_cart" | "marketing_newsletter" | "marketing_retention") ||
+                    "marketing_newsletter",
+                  recipientEmail: String(job.payload.recipientEmail),
+                  recipientName: typeof job.payload.recipientName === "string" ? job.payload.recipientName : undefined,
+                  subject: String(job.payload.subject || "OGS Market update"),
+                  heading: String(job.payload.heading || "OGS Market"),
+                  bodyText: String(job.payload.bodyText || ""),
+                  unsubscribeUrl: String(job.payload.unsubscribeUrl || "https://ogsmarket.example/unsubscribe"),
+                });
+              } else {
+                // Other job types remain recorded for domain-specific handlers
+                return;
+              }
+            },
+          });
+          if (outcome.ok) processed += 1;
+          else failed += 1;
+        }
+        return { scanned: pendingSnap.size, processed, failed };
+      },
+    });
+
+    res.json({ ok: true, windowBucket: bucket15m, results });
+  };
+
+  app.get("/api/cron/run", handleCronRun);
+  app.post("/api/cron/run", handleCronRun);
 
   // Signed supplier / carrier tracking webhook receiver (HMAC-SHA256 on rawBody + replay-safe eventId dedupe)
   app.post("/api/suppliers/webhook/:supplierId", async (req: AuthenticatedRequest, res: Response) => {
@@ -3057,7 +3372,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     res.json({
       items: getCustomerDigitalLibrary({
         userId: decoded.uid,
-        email: decoded.email || "",
+        email: decoded.email_verified ? decoded.email || "" : "",
       }),
     });
   });
@@ -3074,7 +3389,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     const outcome = createCustomerSignedDownloadLink({
       deliveryId: String(req.params.deliveryId || ""),
       requesterUid: decoded.uid,
-      requesterEmail: decoded.email || "",
+      requesterEmail: decoded.email_verified ? decoded.email || "" : "",
       isSuperAdmin,
       requestedVersion: typeof body.version === "string" ? body.version : undefined,
     });
@@ -3092,7 +3407,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       res.status(401).json({ code: "MISSING_TOKEN", error: "Signed download token is required." });
       return;
     }
-    const outcome = redeemSignedDownloadToken(token);
+    const outcome = await redeemSignedDownloadTokenAtomic(token);
     if (!outcome.ok) {
       res.status(outcome.statusCode).json({ code: outcome.code, error: outcome.error });
       return;
@@ -3110,7 +3425,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       return;
     }
 
-    const storageBuffer = await fetchPrivateDigitalStorageBuffer(outcome.storagePath);
+    const storageBuffer = await fetchPrivateDigitalStorageBuffer(outcome.blobId || outcome.storagePath);
     if (!storageBuffer) {
       res.status(404).json({ code: "FILE_MISSING", error: "Digital product file could not be retrieved from private storage." });
       return;
@@ -3272,7 +3587,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     res.json({
       subscriptions: getCustomerSubscriptions({
         userId: decoded.uid,
-        email: decoded.email || "",
+        email: decoded.email_verified ? decoded.email || "" : "",
       }),
     });
   });
@@ -3294,7 +3609,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       const outcome = updateCustomerRenewalAgreement({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
-        requesterEmail: decoded.email || "",
+        requesterEmail: decoded.email_verified ? decoded.email || "" : "",
         isSuperAdmin,
         agreed: Boolean(body.agreed),
         agreementDisclosureAccepted: Boolean(body.agreementDisclosureAccepted),
@@ -3329,7 +3644,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       const outcome = await renewCustomerSubscription({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
-        requesterEmail: decoded.email || "",
+        requesterEmail: decoded.email_verified ? decoded.email || "" : "",
         isSuperAdmin,
         renewalTxRef,
       });
@@ -3354,7 +3669,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       const outcome = await refreshSubscriptionActivationStatus({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
-        requesterEmail: decoded.email || "",
+        requesterEmail: decoded.email_verified ? decoded.email || "" : "",
         isSuperAdmin,
       });
       if (!outcome.ok) {
@@ -3384,7 +3699,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       const outcome = await cancelCustomerSubscription({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
-        requesterEmail: decoded.email || "",
+        requesterEmail: decoded.email_verified ? decoded.email || "" : "",
         isSuperAdmin,
         reason: typeof body.reason === "string" ? body.reason : undefined,
       });
@@ -6464,13 +6779,17 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     res.status(check.statusCode).send(check.body);
   });
 
-  app.post("/api/webhooks/whatsapp", (req: Request, res: Response) => {
+  app.post("/api/webhooks/whatsapp", (req: AuthenticatedRequest, res: Response) => {
     const secret = (process.env.WHATSAPP_APP_SECRET || "").trim();
     if (!secret || secret.startsWith("MY_")) {
       res.status(503).json({ error: "WhatsApp webhook secret is not configured on the server." });
       return;
     }
-    const rawBody = JSON.stringify(req.body || {});
+    if (!req.rawBody || req.rawBody.length === 0) {
+      res.status(400).json({ error: "Raw request body is required for webhook signature verification." });
+      return;
+    }
+    const rawBody = req.rawBody.toString("utf8");
     const sig = String(req.headers["x-hub-signature-256"] || "");
     if (!verifyHmacSha256Signature(rawBody, sig, secret)) {
       res.status(403).json({ error: "Invalid WhatsApp webhook signature." });
@@ -6491,13 +6810,17 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
   });
 
   // Inbound Support Email Webhook (HMAC-SHA256 fail-closed)
-  app.post("/api/webhooks/support-email", (req: Request, res: Response) => {
+  app.post("/api/webhooks/support-email", (req: AuthenticatedRequest, res: Response) => {
     const secret = (process.env.SUPPORT_INBOUND_WEBHOOK_SECRET || "").trim();
     if (!secret || secret.startsWith("MY_")) {
       res.status(503).json({ error: "Inbound support email webhook secret is not configured." });
       return;
     }
-    const rawBody = JSON.stringify(req.body || {});
+    if (!req.rawBody || req.rawBody.length === 0) {
+      res.status(400).json({ error: "Raw request body is required for webhook signature verification." });
+      return;
+    }
+    const rawBody = req.rawBody.toString("utf8");
     const sig = String(req.headers["x-support-email-signature"] || "");
     if (!verifyHmacSha256Signature(rawBody, sig, secret)) {
       res.status(403).json({ error: "Invalid support email webhook signature." });
@@ -7332,7 +7655,11 @@ async function startServer() {
   registerSafeErrorHandler(serverApp);
 
   serverApp.listen(PORT, "0.0.0.0", () => {
-    startAutomationScheduler();
+    if (process.env.NODE_ENV !== "production" && !process.env.VERCEL) {
+      startAutomationScheduler();
+    } else {
+      console.log("[automation-scheduler] In-process setInterval disabled in production/serverless; use CRON_SECRET-authenticated /api/cron/run.");
+    }
     const durableStatus = getDurableBackendStatus();
     if (durableStatus.configured) {
       void verifyDurableDatabaseAvailable().then(async (ping) => {

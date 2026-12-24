@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDurableFirestoreReady, loadDurableStoreSnapshot, registerDurableHydrator, scheduleDurableStoreSave } from "./firebaseDurable.ts";
+import { isEphemeralTmpAllowed } from "./durableCoordinator.ts";
 import { listVerifiedPaidTransactions } from "./payments.ts";
 import { validatePromoCode } from "./marketing.ts";
 
@@ -118,6 +119,10 @@ function saveStore() {
     }
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("experience_store", store);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[experience] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
     fs.writeFileSync(STORE_FILE, JSON.stringify(store, null, 2), { mode: 0o600 });

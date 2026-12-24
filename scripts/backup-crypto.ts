@@ -496,6 +496,15 @@ export function decryptBackupEnvelope(
   if (salt.length !== 32 || iv.length !== 12 || authTag.length !== 16) {
     throw new Error("Malformed encryption parameters in backup envelope.");
   }
+  if (
+    !header.scrypt ||
+    header.scrypt.N !== SCRYPT_PARAMS.N ||
+    header.scrypt.r !== SCRYPT_PARAMS.r ||
+    header.scrypt.p !== SCRYPT_PARAMS.p ||
+    header.scrypt.keyLen !== SCRYPT_PARAMS.keyLen
+  ) {
+    throw new Error("Unsupported or tampered scrypt KDF parameters in backup envelope.");
+  }
 
   const key = crypto.scryptSync(passphrase, salt, header.scrypt.keyLen, {
     N: header.scrypt.N,

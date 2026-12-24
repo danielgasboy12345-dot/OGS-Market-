@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getDurableBackendStatus, isDurableFirestoreReady, loadDurableStoreSnapshot, registerDurableHydrator, scheduleDurableStoreSave } from "./firebaseDurable.ts";
+import { isEphemeralTmpAllowed } from "./durableCoordinator.ts";
 import { evaluateProviders, getPaymentEnvironmentMode, getPaymentMerchantReadinessReport } from "./payments.ts";
 import { getEmailServiceStatus } from "./email.ts";
 import { getSupportChannelStatus } from "./supportCrm.ts";
@@ -98,6 +99,10 @@ function saveState() {
   try {
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("launch_readiness_store", launchState);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[launchReadiness] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
     fs.writeFileSync(STORE_FILE, JSON.stringify(launchState, null, 2), { mode: 0o600 });

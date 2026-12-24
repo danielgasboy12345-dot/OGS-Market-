@@ -10,6 +10,12 @@ import {
   saveEncryptedServerSecret,
   scheduleDurableStoreSave,
 } from "./firebaseDurable.ts";
+import {
+  atomicReleaseInventoryReservation,
+  atomicReserveInventory,
+  atomicSeedInventoryFloor,
+  isEphemeralTmpAllowed,
+} from "./durableCoordinator.ts";
 import type { CurrencyCode } from "./payments.ts";
 import {
   getTransactionForFulfilmentCheck,
@@ -372,25 +378,56 @@ interface PersistedSupplierLedger {
 const SUPPLIER_LEDGER_FILE = path.join(os.tmpdir(), "ogs-market-supplier-ledger-v1.json");
 
 function isPrivateOrMetadataHost(hostname: string): boolean {
-  const h = hostname.toLowerCase();
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!h) return true;
   if (
     h === "localhost" ||
-    h === "127.0.0.1" ||
-    h === "0.0.0.0" ||
-    h === "::1" ||
+    h.endsWith(".localhost") ||
     h === "metadata.google.internal" ||
+    h === "metadata.goog" ||
     h.endsWith(".local") ||
     h.endsWith(".internal")
   ) {
     return true;
   }
-  if (/^10\.\d+\.\d+\.\d+$/.test(h)) return true;
-  if (/^192\.168\.\d+\.\d+$/.test(h)) return true;
-  if (/^169\.254\.\d+\.\d+$/.test(h)) return true;
-  const match172 = h.match(/^172\.(\d+)\.\d+\.\d+$/);
-  if (match172) {
-    const second = Number(match172[1]);
-    if (second >= 16 && second <= 31) return true;
+  // IPv6 loopback, unspecified, unique local (fc00::/7), link-local (fe80::/10),
+  // IPv4-mapped (::ffff:*), NAT64, 6to4, multicast, documentation
+  if (h.includes(":")) {
+    if (
+      h === "::" ||
+      h === "::1" ||
+      /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(h) ||
+      /^f[cd][0-9a-f]{0,2}:/.test(h) ||
+      /^fe[89ab][0-9a-f]:/.test(h) ||
+      /^::ffff:/.test(h) ||
+      /^0*:0*:0*:0*:0*:ffff:/.test(h) ||
+      /^64:ff9b:/.test(h) ||
+      /^2002:/.test(h) ||
+      /^2001:db8:/.test(h) ||
+      /^ff[0-9a-f]{2}:/.test(h)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  // Block single-integer, hex, octal, or shorthand numeric IPv4 notations (e.g. 2130706433, 0x7f000001, 127.1)
+  if (/^(?:0x[0-9a-f]+|\d+)$/.test(h)) return true;
+  const parts = h.split(".");
+  if (parts.length >= 2 && parts.length <= 4 && parts.every((p) => /^(?:0x[0-9a-f]+|\d+)$/.test(p))) {
+    if (parts.length !== 4) return true;
+    const octets = parts.map((p) => (p.startsWith("0x") ? Number.parseInt(p, 16) : p.startsWith("0") && p.length > 1 ? Number.parseInt(p, 8) : Number.parseInt(p, 10)));
+    if (octets.some((o) => !Number.isFinite(o) || o < 0 || o > 255)) return true;
+    const [a, b] = octets;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+    if (a === 169 && b === 254) return true; // Link-local / cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0 && (octets[2] === 0 || octets[2] === 2)) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a === 198 && b === 51 && octets[2] === 100) return true;
+    if (a === 203 && b === 0 && octets[2] === 113) return true;
+    if (a >= 224) return true; // Multicast & reserved
   }
   return false;
 }
@@ -547,12 +584,16 @@ function saveSupplierLedger() {
       scheduleDurableStoreSave("supplier_ledger", supplierLedger);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[suppliers] Refusing ephemeral /tmp write in production because durable Firestore is unavailable.");
+      return;
+    }
     fs.writeFileSync(SUPPLIER_LEDGER_FILE, JSON.stringify(supplierLedger, null, 2), {
       encoding: "utf8",
       mode: 0o600,
     });
   } catch {
-    // Best-effort tmp persistence only when FIREBASE_SERVICE_ACCOUNT_JSON is missing
+    // Best-effort tmp persistence only in local non-production sandbox
   }
 }
 
@@ -945,6 +986,7 @@ async function adapterTestConnection(supplier: SupplierRecord): Promise<{
         Authorization: `Bearer ${sec.apiKey}`,
         "X-API-Key": sec.apiKey,
       },
+      redirect: "error",
       signal: controller.signal,
     });
     clearTimeout(timer);
@@ -1010,6 +1052,7 @@ async function adapterFetchCatalog(supplier: SupplierRecord): Promise<{
         Authorization: `Bearer ${sec.apiKey}`,
         "X-API-Key": sec.apiKey,
       },
+      redirect: "error",
       signal: controller.signal,
     });
     clearTimeout(timer);
@@ -1066,6 +1109,7 @@ async function adapterFetchStock(supplier: SupplierRecord, existingImports: Supp
         Authorization: `Bearer ${sec.apiKey}`,
         "X-API-Key": sec.apiKey,
       },
+      redirect: "error",
       signal: controller.signal,
     });
     clearTimeout(timer);
@@ -1215,6 +1259,7 @@ async function adapterQuoteShipping(
         "X-API-Key": sec.apiKey,
       },
       body: JSON.stringify({ marketCode, totalUnits, productIds }),
+      redirect: "error",
       signal: controller.signal,
     });
     clearTimeout(timer);
@@ -1318,6 +1363,7 @@ async function adapterSubmitOrder(
         shippingAddressSummary: order.shippingAddressSummary,
         items: order.items,
       }),
+      redirect: "error",
       signal: controller.signal,
     });
     clearTimeout(timer);
@@ -2093,6 +2139,107 @@ export function validatePhysicalCartAvailability(
     available: unavailableItems.length === 0,
     unavailableItems,
   };
+}
+
+/**
+ * Atomically reserve physical supplier inventory for an order using Firestore transactions.
+ * Prevents overselling and negative stock across concurrent serverless instances.
+ * Safe to retry with the same orderRef (idempotent reservation per order).
+ */
+export async function reserveSupplierInventoryForOrder(params: {
+  orderRef: string;
+  items: { productId: string; qty: number; division?: string }[];
+}): Promise<
+  | { ok: true; reserved: { productKey: string; qty: number; remainingStock: number }[] }
+  | { ok: false; code: string; error: string; failedProductId?: string }
+> {
+  const reserved: { productKey: string; qty: number; remainingStock: number }[] = [];
+  for (const item of params.items) {
+    const isPhysical = !item.division || item.division.toLowerCase() === "physical";
+    if (!isPhysical) continue;
+    const qty = Math.max(1, Math.round(Number(item.qty || 1)));
+    const synced = supplierLedger.imports.find(
+      (p) => p.catalogProductId === item.productId || p.supplierProductId === item.productId,
+    );
+    const productKey = synced ? synced.supplierProductId || synced.catalogProductId || item.productId : item.productId;
+    const initialStock = synced ? synced.availableStock : undefined;
+
+    const res = await atomicReserveInventory({
+      productKey,
+      orderRef: params.orderRef,
+      qty,
+      initialStockIfMissing: initialStock,
+    });
+    if (res.mode === "local_only") {
+      if (synced) {
+        if (qty > synced.availableStock) {
+          return {
+            ok: false,
+            code: "INSUFFICIENT_STOCK",
+            failedProductId: item.productId,
+            error: `Requested ${qty} unit(s), but only ${synced.availableStock} available.`,
+          };
+        }
+        synced.availableStock = Math.max(0, synced.availableStock - qty);
+        saveSupplierLedger();
+        reserved.push({ productKey, qty, remainingStock: synced.availableStock });
+      }
+      continue;
+    }
+    if (!res.ok) {
+      // Roll back earlier reservations from this multi-item checkout atomically
+      for (const prev of reserved) {
+        await atomicReleaseInventoryReservation({
+          productKey: prev.productKey,
+          orderRef: params.orderRef,
+          reason: "multi_item_reservation_rollback",
+        });
+      }
+      return {
+        ok: false,
+        code: res.mode === "error" ? "INVENTORY_TX_ERROR" : res.code,
+        failedProductId: item.productId,
+        error: res.error,
+      };
+    }
+    if (synced) {
+      synced.availableStock = res.remainingStock;
+      saveSupplierLedger();
+    }
+    reserved.push({ productKey, qty, remainingStock: res.remainingStock });
+  }
+  return { ok: true, reserved };
+}
+
+export async function releaseSupplierInventoryForOrder(params: {
+  orderRef: string;
+  productIds: string[];
+  reason?: string;
+}): Promise<{ releasedTotal: number }> {
+  let releasedTotal = 0;
+  for (const productId of params.productIds) {
+    const synced = supplierLedger.imports.find(
+      (p) => p.catalogProductId === productId || p.supplierProductId === productId,
+    );
+    const productKey = synced ? synced.supplierProductId || synced.catalogProductId || productId : productId;
+    const res = await atomicReleaseInventoryReservation({
+      productKey,
+      orderRef: params.orderRef,
+      reason: params.reason,
+    });
+    if (res.mode !== "local_only" && res.ok) {
+      releasedTotal += res.releasedQty;
+      if (synced) {
+        synced.availableStock = res.availableStock;
+        saveSupplierLedger();
+      }
+    }
+  }
+  return { releasedTotal };
+}
+
+export async function syncSupplierInventoryFloorToDurable(productKey: string, stock: number): Promise<boolean> {
+  return atomicSeedInventoryFloor({ productKey, availableStock: stock });
 }
 
 export async function quotePhysicalShipping(params: {
@@ -3105,6 +3252,7 @@ export async function refreshOrderTracking(params: {
         const res = await fetch(`${urlCheck.url}/orders/${encodeURIComponent(order.supplierOrderRef)}/tracking`, {
           method: "GET",
           headers: { Authorization: `Bearer ${sec.apiKey}`, "X-API-Key": sec.apiKey },
+          redirect: "error",
           signal: controller.signal,
         });
         clearTimeout(timer);

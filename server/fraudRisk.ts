@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDurableFirestoreReady, loadDurableStoreSnapshot, registerDurableHydrator, scheduleDurableStoreSave } from "./firebaseDurable.ts";
+import { isEphemeralTmpAllowed } from "./durableCoordinator.ts";
 import { getAdminPaymentOverview } from "./payments.ts";
 import { appendGovernanceAudit } from "./governance.ts";
 
@@ -162,6 +163,10 @@ function saveStore() {
     if (store.recentAssessments.length > 300) store.recentAssessments = store.recentAssessments.slice(0, 300);
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("fraud_risk_store", store);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[fraudRisk] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
     fs.writeFileSync(STORE_FILE, JSON.stringify(store, null, 2), { mode: 0o600 });

@@ -9,7 +9,7 @@ import { getApps as getApps2, initializeApp as initializeApp2 } from "firebase-a
 import { getAuth } from "firebase-admin/auth";
 
 // server/analytics.ts
-import crypto8 from "node:crypto";
+import crypto10 from "node:crypto";
 import fs9 from "node:fs";
 import os8 from "node:os";
 import path9 from "node:path";
@@ -317,6 +317,15 @@ var SERVER_COLLECTIONS = {
   publicSubscriptionProducts: "subscriptionProducts",
   subscriptionSuppliers: "serverSubscriptionSuppliers",
   customerSubscriptions: "serverCustomerSubscriptions",
+  orderIdempotency: "serverOrderIdempotency",
+  supplierInventory: "serverSupplierInventory",
+  digitalBlobs: "serverDigitalBlobs",
+  digitalBlobChunks: "serverDigitalBlobChunks",
+  reviewIdempotency: "serverReviewKeys",
+  scheduledJobRuns: "serverScheduledJobRuns",
+  jobQueue: "serverJobQueue",
+  reviews: "reviews",
+  refunds: "refunds",
   orders: "orders"
 };
 var pendingStoreWrites = /* @__PURE__ */ new Map();
@@ -340,17 +349,114 @@ async function hydrateAllDurableStores() {
   }
   return { hydrated: count, skipped: false };
 }
+var STORE_PERSISTENCE_STRATEGIES = {
+  payments_ledger: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["transactions", "disputes", "processedEventKeys", "webhookLogs", "auditLogs"]
+  },
+  supplier_ledger: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["fulfilmentOrders", "returnRequests", "notificationLogs", "failedJobs", "errorLogs", "syncLogs"]
+  },
+  digital_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["deliveries", "downloadEvents", "auditLogs"]
+  },
+  subscriptions_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["records", "processedWebhookKeys", "processedRenewalTxRefs", "notificationDedupeKeys", "webhookLogs", "auditLogs"]
+  },
+  customer_security: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["sessions", "auditEvents", "recoveryRequests"]
+  },
+  email_logs: { mode: "merge_append_lists" },
+  assistant_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["conversations", "tickets", "notifications", "proposals"]
+  },
+  analytics_expenses: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["expenses"]
+  },
+  marketing_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["campaigns", "coupons", "abandonedCarts", "subscribers", "events"]
+  },
+  automation_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["executions", "failureQueue", "approvals"]
+  },
+  fraud_risk_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["alerts", "events", "reviews"]
+  },
+  governance_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["auditLogs", "approvals", "incidents", "policies"]
+  },
+  command_centre_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["alerts", "notes", "actions"]
+  },
+  support_crm_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["tickets", "contacts", "messages", "events"]
+  },
+  push_notifications_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["subscriptions", "deliveryLogs", "campaigns"]
+  },
+  pricing: { mode: "optimistic_version" },
+  international_store: { mode: "optimistic_version" },
+  product_intel_store: { mode: "optimistic_version" },
+  experience_store: { mode: "optimistic_version" },
+  beta_launch_store: { mode: "optimistic_version" },
+  launch_readiness_store: { mode: "optimistic_version" }
+};
+var knownStoreVersions = /* @__PURE__ */ new Map();
+var FIRESTORE_SAFE_SNAPSHOT_BYTES = 85e4;
+var testStoreDbOverride = null;
+function unionRecordsByKey(incoming, remote) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const list of [incoming, remote]) {
+    for (const item of list) {
+      let key;
+      if (item && typeof item === "object") {
+        const obj = item;
+        const idVal = obj.id ?? obj.txRef ?? obj.orderRef ?? obj.deliveryId ?? obj.subscriptionId ?? obj.disputeId ?? obj.eventId;
+        key = typeof idVal === "string" || typeof idVal === "number" ? `id:${String(idVal)}` : `j:${JSON.stringify(item)}`;
+      } else {
+        key = `p:${String(item)}`;
+      }
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(item);
+      }
+    }
+  }
+  return out;
+}
 async function loadDurableStoreSnapshot(storeKey) {
-  const { db } = getDurableFirebaseResources();
+  const db = testStoreDbOverride || getDurableFirebaseResources().db;
   if (!db) return null;
   const docId = toSafeFirestoreDocId(storeKey);
   const snap = await db.collection(SERVER_COLLECTIONS.stores).doc(docId).get();
-  if (!snap.exists) return null;
+  if (!snap.exists) {
+    knownStoreVersions.set(storeKey, 0);
+    return null;
+  }
   const data = snap.data();
+  knownStoreVersions.set(storeKey, Number(data?.version || 0));
   return data?.payload ?? null;
 }
 function scheduleDurableStoreSave(storeKey, payload) {
   if (!isDurableFirestoreReady()) return;
+  if (process.env.VERCEL) {
+    void persistDurableStoreSnapshotNow(storeKey, payload);
+    return;
+  }
   const existing = pendingStoreWrites.get(storeKey);
   if (existing) clearTimeout(existing.timer);
   const timer = setTimeout(() => {
@@ -372,17 +478,62 @@ async function flushPendingDurableWrites() {
   );
 }
 async function persistDurableStoreSnapshotNow(storeKey, payload) {
-  const { db } = getDurableFirebaseResources();
+  const db = testStoreDbOverride || getDurableFirebaseResources().db;
   if (!db) return false;
   if (Date.now() < durableWriteCooldownUntil) return false;
   try {
+    const cleanPayload = sanitizeForFirestore(payload);
+    const estBytes = Buffer.byteLength(JSON.stringify(cleanPayload), "utf8");
+    if (estBytes > FIRESTORE_SAFE_SNAPSHOT_BYTES) {
+      console.error(
+        `[durable-firestore] Store "${storeKey}" exceeds safe 850 KB snapshot ceiling (${estBytes} bytes). Split into per-record documents.`
+      );
+      return false;
+    }
     const docId = toSafeFirestoreDocId(storeKey);
-    await db.collection(SERVER_COLLECTIONS.stores).doc(docId).set({
-      storeKey,
-      payload: sanitizeForFirestore(payload),
-      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    const ref = db.collection(SERVER_COLLECTIONS.stores).doc(docId);
+    const strategy = STORE_PERSISTENCE_STRATEGIES[storeKey] || { mode: "optimistic_version" };
+    const expectedVersion = knownStoreVersions.get(storeKey) ?? 0;
+    const committed = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const existingData = snap.data() || {};
+      const remoteVersion = Number(existingData.version || 0);
+      let finalPayload = cleanPayload;
+      if (snap.exists && remoteVersion !== expectedVersion) {
+        if (strategy.mode === "merge_append_lists") {
+          if (Array.isArray(cleanPayload) && Array.isArray(existingData.payload)) {
+            finalPayload = unionRecordsByKey(cleanPayload, existingData.payload).slice(0, 500);
+          } else if (cleanPayload && typeof cleanPayload === "object" && !Array.isArray(cleanPayload) && existingData.payload && typeof existingData.payload === "object" && !Array.isArray(existingData.payload)) {
+            const remoteObj = existingData.payload;
+            const localObj = cleanPayload;
+            const merged = { ...remoteObj, ...localObj };
+            for (const key of strategy.mergeArrayKeys || []) {
+              if (Array.isArray(localObj[key]) && Array.isArray(remoteObj[key])) {
+                merged[key] = unionRecordsByKey(localObj[key], remoteObj[key]).slice(0, 1e3);
+              }
+            }
+            finalPayload = merged;
+          }
+        } else {
+          knownStoreVersions.set(storeKey, remoteVersion);
+          console.warn(
+            `[durable-firestore] OCC conflict on "${storeKey}" (expected v${expectedVersion}, remote v${remoteVersion}); stale overwrite blocked.`
+          );
+          return { ok: false, version: remoteVersion };
+        }
+      }
+      const nextVersion = remoteVersion + 1;
+      tx.set(ref, {
+        storeKey,
+        version: nextVersion,
+        strategy: strategy.mode,
+        payload: sanitizeForFirestore(finalPayload),
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+      return { ok: true, version: nextVersion };
     });
-    return true;
+    knownStoreVersions.set(storeKey, committed.version);
+    return committed.ok;
   } catch (err) {
     const msg = err instanceof Error ? err.message : "unknown error";
     recordDurableFailure(msg);
@@ -621,8 +772,232 @@ async function recordOrderCancellationRequest(params) {
   }
 }
 
-// server/payments.ts
+// server/durableCoordinator.ts
 import crypto2 from "node:crypto";
+var testInjectedDb = null;
+function getActiveCoordinatorDb() {
+  if (testInjectedDb) return testInjectedDb;
+  const res = getDurableFirebaseResources();
+  if (!res.ready || !res.db) return null;
+  return res.db;
+}
+function isEphemeralTmpAllowed() {
+  return process.env.NODE_ENV !== "production" && !process.env.VERCEL;
+}
+function isTransactionConflictError(err) {
+  if (!err || typeof err !== "object") return false;
+  const maybeCode = err.code;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  if (maybeCode === 10 || maybeCode === 9 || maybeCode === "aborted" || maybeCode === "failed-precondition") {
+    return true;
+  }
+  return msg.includes("aborted") || msg.includes("contention") || msg.includes("transaction conflict") || msg.includes("too much contention") || msg.includes("failed_precondition") || msg.includes("concurrent modification");
+}
+async function runAtomicTransactionWithRetry(db, fn, maxAttempts = 6) {
+  let lastErr = null;
+  let lastWasConflict = false;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const value = await db.runTransaction(fn);
+      return { ok: true, value, attempts: attempt };
+    } catch (err) {
+      lastErr = err;
+      lastWasConflict = isTransactionConflictError(err);
+      if (!lastWasConflict || attempt >= maxAttempts) {
+        break;
+      }
+      const jitterMs = 8 + Math.floor(Math.random() * (12 * attempt));
+      await new Promise((resolve) => setTimeout(resolve, jitterMs));
+    }
+  }
+  const msg = lastErr instanceof Error ? lastErr.message : String(lastErr || "Unknown transaction failure");
+  return { ok: false, error: msg, attempts: maxAttempts, conflict: lastWasConflict };
+}
+function makeOrderIdempotencyDocId(idempotencyKey) {
+  return `idem_${crypto2.createHash("sha256").update(idempotencyKey.trim()).digest("hex").slice(0, 48)}`;
+}
+function makeWebhookDedupeDocId(dedupeKey) {
+  return `ev_${crypto2.createHash("sha256").update(dedupeKey).digest("hex").slice(0, 48)}`;
+}
+function makeDigitalDeliveryDocId(orderRef, productId) {
+  const hash = crypto2.createHash("sha256").update(`${orderRef.trim().toLowerCase()}::${productId.trim().toLowerCase()}`).digest("hex").slice(0, 32);
+  return `del_${hash}`;
+}
+async function claimOrderIdempotencyAtomically(params) {
+  const cleanKey = params.idempotencyKey.trim();
+  if (!cleanKey) return { mode: "local_only" };
+  const db = getActiveCoordinatorDb();
+  if (!db) return { mode: "local_only" };
+  const ref = db.collection(SERVER_COLLECTIONS.orderIdempotency).doc(makeOrderIdempotencyDocId(cleanKey));
+  const res = await runAtomicTransactionWithRetry(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (snap.exists) {
+      const data = snap.data() || {};
+      return {
+        claimed: false,
+        existingOrderRef: String(data.orderRef || ""),
+        existingTxRef: String(data.txRef || "")
+      };
+    }
+    tx.create(ref, sanitizeForFirestore({
+      idempotencyKeyHash: crypto2.createHash("sha256").update(cleanKey).digest("hex"),
+      orderRef: params.orderRef,
+      txRef: params.txRef,
+      userId: params.userId,
+      claimedAt: (/* @__PURE__ */ new Date()).toISOString()
+    }));
+    return { claimed: true };
+  });
+  if (!res.ok) {
+    if (res.error.toLowerCase().includes("already exists") || res.error.toLowerCase().includes("already_exists")) {
+      const snap = await ref.get().catch(() => null);
+      const data = snap?.data() || {};
+      return {
+        mode: "duplicate",
+        existingOrderRef: String(data.orderRef || ""),
+        existingTxRef: String(data.txRef || "")
+      };
+    }
+    return { mode: "error", error: res.error };
+  }
+  if (!res.value.claimed) {
+    return {
+      mode: "duplicate",
+      existingOrderRef: res.value.existingOrderRef,
+      existingTxRef: res.value.existingTxRef
+    };
+  }
+  return { mode: "claimed" };
+}
+var TERMINAL_SETTLED_STATUSES = /* @__PURE__ */ new Set(["succeeded", "refunded", "partially_refunded"]);
+async function atomicTransitionPaymentSettlement(params) {
+  const db = getActiveCoordinatorDb();
+  if (!db) return { mode: "local_only", won: true };
+  const dedupeKey = `txref:${params.providerId}:${params.txRef}:settled`;
+  const evRef = db.collection(SERVER_COLLECTIONS.webhookEvents).doc(makeWebhookDedupeDocId(dedupeKey));
+  const txRef = db.collection(SERVER_COLLECTIONS.paymentTransactions).doc(toSafeFirestoreDocId(params.txRef));
+  const orderRef = db.collection(SERVER_COLLECTIONS.orders).doc(toSafeFirestoreDocId(params.orderRef));
+  const outcome = await runAtomicTransactionWithRetry(db, async (tx) => {
+    const [evSnap, txSnap, orderSnap] = await Promise.all([tx.get(evRef), tx.get(txRef), tx.get(orderRef)]);
+    const prevData = txSnap.data() || {};
+    const previousStatus = String(prevData.status || "pending");
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    if (evSnap.exists || TERMINAL_SETTLED_STATUSES.has(previousStatus)) {
+      return { won: false, previousStatus, dedupeBlocked: evSnap.exists };
+    }
+    tx.create(evRef, sanitizeForFirestore({
+      dedupeKey,
+      providerId: params.providerId.slice(0, 40),
+      txRef: params.txRef.slice(0, 120),
+      eventId: params.eventId.slice(0, 160),
+      eventType: "payment_settled_atomic",
+      claimedAt: nowIso
+    }));
+    const nextTxData = sanitizeForFirestore({
+      ...prevData,
+      ...params.txPatch,
+      status: "succeeded",
+      verifiedByServer: true,
+      verifiedVia: params.verifiedVia,
+      ...params.providerReference ? { providerReference: params.providerReference } : {},
+      verifiedAt: prevData.verifiedAt || nowIso,
+      updatedAt: nowIso
+    });
+    tx.set(txRef, nextTxData, { merge: true });
+    const existingOrder = orderSnap.data() || {};
+    const nextOrder = sanitizeForFirestore({
+      ...existingOrder,
+      ...params.orderPatch,
+      paymentStatus: "succeeded",
+      updatedAt: nowIso
+    });
+    if (!orderSnap.exists) {
+      tx.set(orderRef, { ...nextOrder, createdAt: existingOrder.createdAt || nowIso });
+    } else {
+      tx.set(orderRef, nextOrder, { merge: true });
+    }
+    return { won: true, previousStatus, dedupeBlocked: false };
+  });
+  if (!outcome.ok) {
+    return { mode: "error", won: false, error: outcome.error };
+  }
+  return { mode: "committed", ...outcome.value };
+}
+async function atomicGrantDigitalDelivery(params) {
+  const db = getActiveCoordinatorDb();
+  if (!db) return { mode: "local_only", created: true, record: params.deliveryRecord };
+  const docId = makeDigitalDeliveryDocId(params.orderRef, params.productId);
+  const ref = db.collection(SERVER_COLLECTIONS.digitalDeliveries).doc(docId);
+  const res = await runAtomicTransactionWithRetry(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (snap.exists) {
+      return { created: false, record: snap.data() || params.deliveryRecord };
+    }
+    const toStore = sanitizeForFirestore({
+      ...params.deliveryRecord,
+      deliveryId: docId,
+      deterministicKey: docId
+    });
+    tx.create(ref, toStore);
+    return { created: true, record: toStore };
+  });
+  if (!res.ok) return { mode: "error", created: false, error: res.error };
+  return { mode: "committed", ...res.value };
+}
+async function atomicRedeemDigitalDownloadQuota(params) {
+  const db = getActiveCoordinatorDb();
+  if (!db) return { mode: "local_only" };
+  const ref = db.collection(SERVER_COLLECTIONS.digitalDeliveries).doc(toSafeFirestoreDocId(params.deliveryId));
+  const res = await runAtomicTransactionWithRetry(db, async (tx) => {
+    const snap = await tx.get(ref);
+    const data = snap.exists ? snap.data() || {} : params.fallbackRecord;
+    if (!data) {
+      return {
+        ok: false,
+        code: "NOT_FOUND",
+        error: "Digital license record not found.",
+        downloadsUsed: 0,
+        maxDownloads: 0
+      };
+    }
+    const status = String(data.status || "active");
+    const downloadsUsed = Math.max(0, Math.round(Number(data.downloadsUsed || 0)));
+    const maxDownloads = Math.max(1, Math.round(Number(data.maxDownloads || 5)));
+    if (status !== "active") {
+      return {
+        ok: false,
+        code: "ACCESS_REVOKED",
+        error: data.revokedReason ? `Access revoked: ${String(data.revokedReason)}` : "Download access has been revoked for this order.",
+        downloadsUsed,
+        maxDownloads
+      };
+    }
+    if (downloadsUsed >= maxDownloads) {
+      return {
+        ok: false,
+        code: "DOWNLOAD_LIMIT_REACHED",
+        error: `Download limit reached (${downloadsUsed}/${maxDownloads} used).`,
+        downloadsUsed,
+        maxDownloads
+      };
+    }
+    const nextUsed = downloadsUsed + 1;
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const updated = sanitizeForFirestore({
+      ...data,
+      downloadsUsed: nextUsed,
+      lastDownloadAt: nowIso,
+      updatedAt: nowIso
+    });
+    tx.set(ref, updated, { merge: true });
+    return { ok: true, downloadsUsed: nextUsed, maxDownloads, record: updated };
+  });
+  if (!res.ok) return { ok: false, mode: "error", error: res.error };
+  return { mode: "committed", ...res.value };
+}
+
+// server/payments.ts
+import crypto3 from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -635,7 +1010,7 @@ var CURRENCY_RATES = {
   GHS: { code: "GHS", symbol: "GH\u20B5", rateFromUsd: 15.4, country: "Ghana (Historical)", decimals: 2 }
 };
 var LEDGER_FILE = path2.join(os.tmpdir(), "ogs-market-payment-ledger-v1.json");
-var EPHEMERAL_DEV_SANDBOX_SECRET = crypto2.randomBytes(32).toString("hex");
+var EPHEMERAL_DEV_SANDBOX_SECRET = crypto3.randomBytes(32).toString("hex");
 var FALLBACK_SANDBOX_SECRET = (process.env.PAYMENT_SANDBOX_SIGNING_SECRET || "").trim().length >= 16 ? (process.env.PAYMENT_SANDBOX_SIGNING_SECRET || "").trim() : EPHEMERAL_DEV_SANDBOX_SECRET;
 function getRawLedger() {
   try {
@@ -753,6 +1128,10 @@ function saveLedger() {
     if (ledger.auditLogs.length > 400) ledger.auditLogs.length = 400;
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("payments_ledger", ledger);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[payments] Refusing ephemeral /tmp write in production because durable Firestore is unavailable.");
       return;
     }
     fs2.writeFileSync(LEDGER_FILE, JSON.stringify(ledger, null, 2), { encoding: "utf8", mode: 384 });
@@ -1616,7 +1995,7 @@ async function initializePaymentTransaction(input) {
     };
   }
   const orderRef = input.orderRef && /^OGS-2026-[0-9]{4,8}$/.test(input.orderRef) ? input.orderRef : `OGS-2026-${Math.floor(1e4 + Math.random() * 89999)}`;
-  const txRef = `OGS-TX-${Date.now().toString(36).toUpperCase()}-${crypto2.randomBytes(3).toString("hex").toUpperCase()}`;
+  const txRef = `OGS-TX-${Date.now().toString(36).toUpperCase()}-${crypto3.randomBytes(3).toString("hex").toUpperCase()}`;
   const idempotencyKey = cleanIdem || `IDEM-${txRef}`;
   const now = (/* @__PURE__ */ new Date()).toISOString();
   let mode = "test_sandbox_harness";
@@ -1624,12 +2003,29 @@ async function initializePaymentTransaction(input) {
   let providerReference;
   const flwKey = (process.env.FLW_SECRET_KEY || "").trim();
   const safeRedirectUrl = (() => {
-    const raw = String(input.callbackUrl || process.env.CANONICAL_URL || process.env.APP_URL || "http://localhost:3000/#/checkout").trim();
+    const canonicalBase = (process.env.CANONICAL_URL || process.env.APP_URL || "").trim().replace(/\/+$/, "");
+    const fallbackUrl = canonicalBase ? `${canonicalBase}/#/checkout` : "http://localhost:3000/#/checkout";
+    const allowedHosts = /* @__PURE__ */ new Set();
+    if (canonicalBase) {
+      try {
+        allowedHosts.add(new URL(canonicalBase).host.toLowerCase());
+      } catch {
+      }
+    }
+    if (process.env.NODE_ENV !== "production" && !process.env.VERCEL) {
+      allowedHosts.add("localhost:3000");
+      allowedHosts.add("127.0.0.1:3000");
+    }
+    const raw = String(input.callbackUrl || fallbackUrl).trim();
     try {
       const u = new URL(raw);
-      return u.protocol === "https:" || u.protocol === "http:" ? u.toString() : "http://localhost:3000/#/checkout";
+      const isHttp = u.protocol === "https:" || u.protocol === "http:" && process.env.NODE_ENV !== "production" && !process.env.VERCEL;
+      if (isHttp && allowedHosts.has(u.host.toLowerCase())) {
+        return u.toString();
+      }
+      return fallbackUrl;
     } catch {
-      return "http://localhost:3000/#/checkout";
+      return fallbackUrl;
     }
   })();
   if (input.providerId === "flutterwave" && flwKey.startsWith("FLWSECK_TEST")) {
@@ -1721,6 +2117,34 @@ async function initializePaymentTransaction(input) {
     updatedAt: now,
     expiresAt: new Date(Date.now() + 30 * 60 * 1e3).toISOString()
   };
+  if (cleanIdem) {
+    const idemClaim = await claimOrderIdempotencyAtomically({
+      idempotencyKey: cleanIdem,
+      orderRef: record.orderRef,
+      txRef: record.txRef,
+      userId: record.userId
+    });
+    if (idemClaim.mode === "duplicate") {
+      const matchedExisting = ledger.transactions.find((t) => t.txRef === idemClaim.existingTxRef) || ledger.transactions.find((t) => t.orderRef === idemClaim.existingOrderRef);
+      if (matchedExisting) {
+        return { ok: true, duplicateIdempotent: true, transaction: matchedExisting };
+      }
+      return {
+        ok: false,
+        status: 409,
+        code: "IDEMPOTENCY_DUPLICATE",
+        error: `Checkout submission already initialized on another server instance (orderRef=${idemClaim.existingOrderRef}).`
+      };
+    }
+    if (idemClaim.mode === "error") {
+      return {
+        ok: false,
+        status: 503,
+        code: "IDEMPOTENCY_STORE_ERROR",
+        error: `Could not verify durable checkout idempotency lock: ${idemClaim.error}`
+      };
+    }
+  }
   ledger.transactions.unshift(record);
   persistTxDoc(record);
   syncOrderFromPaymentTx(record);
@@ -1753,7 +2177,7 @@ function computeProviderSignature(providerId, rawBody) {
     }
     return {
       headerName: "flutterwave-signature",
-      signatureValue: crypto2.createHmac("sha256", secret).update(payload).digest("base64")
+      signatureValue: crypto3.createHmac("sha256", secret).update(payload).digest("base64")
     };
   }
   throw new Error(`Unsupported payment webhook provider: ${String(providerId)}`);
@@ -1763,7 +2187,7 @@ function timingSafeEqualsSecret(a, b) {
     const bufA = Buffer.from(a.trim(), "utf8");
     const bufB = Buffer.from(b.trim(), "utf8");
     if (bufA.length !== bufB.length || bufA.length === 0) return false;
-    return crypto2.timingSafeEqual(bufA, bufB);
+    return crypto3.timingSafeEqual(bufA, bufB);
   } catch {
     return false;
   }
@@ -1786,7 +2210,7 @@ function verifyWebhookSignature(providerId, rawBody, headers) {
     const verifHash = getHeader("verif-hash");
     const hmacSig = getHeader("flutterwave-signature");
     if (verifHash && timingSafeEqualsSecret(verifHash, secret)) return true;
-    const expectedBase64 = crypto2.createHmac("sha256", secret).update(payload).digest("base64");
+    const expectedBase64 = crypto3.createHmac("sha256", secret).update(payload).digest("base64");
     return hmacSig ? timingSafeEqualsSecret(hmacSig, expectedBase64) : false;
   }
   return false;
@@ -1882,13 +2306,70 @@ async function verifyWithFlutterwaveTransactionApi(tx, actor) {
       appendAudit(actor, "CURRENCY_MISMATCH_BLOCKED", tx.txRef, "flutterwave", "currency_mismatch", tx.failureReason);
       return { apiReachable: true, confirmedPaid: false, fulfilmentTriggered: false, error: tx.failureReason };
     }
-    tx.status = "succeeded";
-    tx.verifiedByServer = true;
-    tx.verifiedVia = "flutterwave_verify_api";
-    if (json.data.id) tx.providerReference = String(json.data.id);
-    tx.verifiedAt = (/* @__PURE__ */ new Date()).toISOString();
-    tx.failureReason = void 0;
-    tx.updatedAt = tx.verifiedAt;
+    const txSettledKey = `txref:flutterwave:${tx.txRef}:settled`;
+    const mappedPreview = mapPaymentToOrderStatus({ ...tx, status: "succeeded", verifiedByServer: true });
+    const atomicOutcome = await atomicTransitionPaymentSettlement({
+      txRef: tx.txRef,
+      orderRef: tx.orderRef,
+      providerId: "flutterwave",
+      eventId: actor,
+      verifiedVia: "flutterwave_verify_api",
+      providerReference: json.data.id ? String(json.data.id) : void 0,
+      txPatch: {
+        txRef: tx.txRef,
+        orderRef: tx.orderRef,
+        providerId: tx.providerId,
+        userId: tx.userId
+      },
+      orderPatch: {
+        orderRef: tx.orderRef,
+        userId: tx.userId,
+        status: mappedPreview.status,
+        trackingStage: mappedPreview.trackingStage,
+        transactionRef: tx.txRef,
+        paymentProvider: tx.providerId
+      }
+    });
+    if (atomicOutcome.mode === "error") {
+      return {
+        apiReachable: true,
+        confirmedPaid: false,
+        fulfilmentTriggered: false,
+        error: `Durable payment settlement transaction failed: ${atomicOutcome.error}`
+      };
+    }
+    if (atomicOutcome.mode === "local_only") {
+      const durableTxClaim = await claimDurableWebhookEventKey({
+        dedupeKey: txSettledKey,
+        providerId: "flutterwave",
+        txRef: tx.txRef,
+        eventId: actor,
+        eventType: "verify_api_confirmed"
+      });
+      tx.status = "succeeded";
+      tx.verifiedByServer = true;
+      tx.verifiedVia = "flutterwave_verify_api";
+      if (json.data.id) tx.providerReference = String(json.data.id);
+      tx.verifiedAt = tx.verifiedAt || (/* @__PURE__ */ new Date()).toISOString();
+      tx.failureReason = void 0;
+      tx.updatedAt = tx.verifiedAt;
+      if (durableTxClaim === false || ledger.processedEventKeys.includes(txSettledKey)) {
+        return { apiReachable: true, confirmedPaid: true, fulfilmentTriggered: false };
+      }
+      ledger.processedEventKeys.unshift(txSettledKey);
+    } else {
+      tx.status = "succeeded";
+      tx.verifiedByServer = true;
+      tx.verifiedVia = "flutterwave_verify_api";
+      if (json.data.id) tx.providerReference = String(json.data.id);
+      tx.verifiedAt = tx.verifiedAt || (/* @__PURE__ */ new Date()).toISOString();
+      tx.failureReason = void 0;
+      tx.updatedAt = tx.verifiedAt;
+      if (!atomicOutcome.won || ledger.processedEventKeys.includes(txSettledKey)) {
+        return { apiReachable: true, confirmedPaid: true, fulfilmentTriggered: false };
+      }
+      ledger.processedEventKeys.unshift(txSettledKey);
+    }
     const fulfilmentTriggered = triggerFulfilmentOnce(tx);
     persistTxDoc(tx);
     syncOrderFromPaymentTx(tx);
@@ -2091,7 +2572,7 @@ async function processWebhookEvent(params) {
       targetDispute = existingDispute;
     } else {
       targetDispute = {
-        disputeId: `DSP-${Date.now().toString(36).toUpperCase()}-${crypto2.randomBytes(2).toString("hex").toUpperCase()}`,
+        disputeId: `DSP-${Date.now().toString(36).toUpperCase()}-${crypto3.randomBytes(2).toString("hex").toUpperCase()}`,
         txRef: tx.txRef,
         orderRef: tx.orderRef,
         providerId: params.providerId,
@@ -2165,14 +2646,7 @@ async function processWebhookEvent(params) {
     );
   } else if (isSuccessEvent) {
     const txSettledKey = `txref:${params.providerId}:${tx.txRef}:settled`;
-    const durableTxClaim = await claimDurableWebhookEventKey({
-      dedupeKey: txSettledKey,
-      providerId: params.providerId,
-      txRef: tx.txRef,
-      eventId,
-      eventType
-    });
-    if (durableTxClaim === false || ledger.processedEventKeys.includes(txSettledKey)) {
+    if (ledger.processedEventKeys.includes(txSettledKey)) {
       const dupRefLog = {
         id: `WH-${Date.now()}-${Math.floor(Math.random() * 9999)}`,
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
@@ -2183,7 +2657,7 @@ async function processWebhookEvent(params) {
         signatureValid: true,
         duplicate: true,
         outcome: "duplicate_ignored",
-        detail: `Duplicate settlement webhook ignored by durable unique transaction reference lock (${tx.txRef}).`
+        detail: `Duplicate settlement webhook ignored by unique transaction reference lock (${tx.txRef}).`
       };
       ledger.webhookLogs.unshift(dupRefLog);
       persistWebhookLogDoc(dupRefLog);
@@ -2206,10 +2680,32 @@ async function processWebhookEvent(params) {
     } else if (params.providerId === "flutterwave" && hasKey("FLW_SECRET_KEY")) {
       const apiVerify = await verifyWithFlutterwaveTransactionApi(tx, "webhook:flutterwave");
       fulfilmentTriggered = apiVerify.fulfilmentTriggered;
-      if (apiVerify.confirmedPaid) {
-        ledger.processedEventKeys.unshift(txSettledKey);
-      }
     } else {
+      const durableTxClaim = await claimDurableWebhookEventKey({
+        dedupeKey: txSettledKey,
+        providerId: params.providerId,
+        txRef: tx.txRef,
+        eventId,
+        eventType
+      });
+      if (durableTxClaim === false || ledger.processedEventKeys.includes(txSettledKey)) {
+        const dupRefLog = {
+          id: `WH-${Date.now()}-${Math.floor(Math.random() * 9999)}`,
+          timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+          providerId: params.providerId,
+          eventId,
+          eventType,
+          txRef: tx.txRef,
+          signatureValid: true,
+          duplicate: true,
+          outcome: "duplicate_ignored",
+          detail: `Duplicate settlement webhook ignored by durable unique transaction reference lock (${tx.txRef}).`
+        };
+        ledger.webhookLogs.unshift(dupRefLog);
+        persistWebhookLogDoc(dupRefLog);
+        saveLedger();
+        return { statusCode: 200, ok: true, duplicate: true, fulfilmentTriggered: false, tx };
+      }
       ledger.processedEventKeys.unshift(txSettledKey);
       tx.status = "succeeded";
       tx.verifiedByServer = true;
@@ -3107,7 +3603,7 @@ function recordPaymentDispute(params) {
   }
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const dispute = {
-    disputeId: `DSP-${Date.now().toString(36).toUpperCase()}-${crypto2.randomBytes(2).toString("hex").toUpperCase()}`,
+    disputeId: `DSP-${Date.now().toString(36).toUpperCase()}-${crypto3.randomBytes(2).toString("hex").toUpperCase()}`,
     txRef: tx.txRef,
     orderRef: tx.orderRef,
     providerId: tx.providerId,
@@ -3240,7 +3736,7 @@ function listVerifiedPaidTransactions() {
 }
 
 // server/suppliers.ts
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 import fs4 from "node:fs";
 import os3 from "node:os";
 import path4 from "node:path";
@@ -3271,6 +3767,10 @@ function saveEmailLogs() {
     if (emailLogs.length > 300) emailLogs.length = 300;
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("email_logs", emailLogs);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[email] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
     fs3.writeFileSync(EMAIL_LOG_FILE, JSON.stringify(emailLogs, null, 2), "utf8");
@@ -3919,17 +4419,34 @@ var MARKET_LABELS = {
 };
 var SUPPLIER_LEDGER_FILE = path4.join(os3.tmpdir(), "ogs-market-supplier-ledger-v1.json");
 function isPrivateOrMetadataHost(hostname) {
-  const h = hostname.toLowerCase();
-  if (h === "localhost" || h === "127.0.0.1" || h === "0.0.0.0" || h === "::1" || h === "metadata.google.internal" || h.endsWith(".local") || h.endsWith(".internal")) {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!h) return true;
+  if (h === "localhost" || h.endsWith(".localhost") || h === "metadata.google.internal" || h === "metadata.goog" || h.endsWith(".local") || h.endsWith(".internal")) {
     return true;
   }
-  if (/^10\.\d+\.\d+\.\d+$/.test(h)) return true;
-  if (/^192\.168\.\d+\.\d+$/.test(h)) return true;
-  if (/^169\.254\.\d+\.\d+$/.test(h)) return true;
-  const match172 = h.match(/^172\.(\d+)\.\d+\.\d+$/);
-  if (match172) {
-    const second = Number(match172[1]);
-    if (second >= 16 && second <= 31) return true;
+  if (h.includes(":")) {
+    if (h === "::" || h === "::1" || /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(h) || /^f[cd][0-9a-f]{0,2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h) || /^::ffff:/.test(h) || /^0*:0*:0*:0*:0*:ffff:/.test(h) || /^64:ff9b:/.test(h) || /^2002:/.test(h) || /^2001:db8:/.test(h) || /^ff[0-9a-f]{2}:/.test(h)) {
+      return true;
+    }
+    return false;
+  }
+  if (/^(?:0x[0-9a-f]+|\d+)$/.test(h)) return true;
+  const parts = h.split(".");
+  if (parts.length >= 2 && parts.length <= 4 && parts.every((p) => /^(?:0x[0-9a-f]+|\d+)$/.test(p))) {
+    if (parts.length !== 4) return true;
+    const octets = parts.map((p) => p.startsWith("0x") ? Number.parseInt(p, 16) : p.startsWith("0") && p.length > 1 ? Number.parseInt(p, 8) : Number.parseInt(p, 10));
+    if (octets.some((o) => !Number.isFinite(o) || o < 0 || o > 255)) return true;
+    const [a, b] = octets;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0 && (octets[2] === 0 || octets[2] === 2)) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a === 198 && b === 51 && octets[2] === 100) return true;
+    if (a === 203 && b === 0 && octets[2] === 113) return true;
+    if (a >= 224) return true;
   }
   return false;
 }
@@ -4076,6 +4593,10 @@ function saveSupplierLedger() {
     if (supplierLedger.failedJobs.length > 250) supplierLedger.failedJobs.length = 250;
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("supplier_ledger", supplierLedger);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[suppliers] Refusing ephemeral /tmp write in production because durable Firestore is unavailable.");
       return;
     }
     fs4.writeFileSync(SUPPLIER_LEDGER_FILE, JSON.stringify(supplierLedger, null, 2), {
@@ -4367,6 +4888,7 @@ async function adapterTestConnection(supplier) {
         Authorization: `Bearer ${sec.apiKey}`,
         "X-API-Key": sec.apiKey
       },
+      redirect: "error",
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -4420,6 +4942,7 @@ async function adapterFetchCatalog(supplier) {
         Authorization: `Bearer ${sec.apiKey}`,
         "X-API-Key": sec.apiKey
       },
+      redirect: "error",
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -4467,6 +4990,7 @@ async function adapterFetchStock(supplier, existingImports) {
         Authorization: `Bearer ${sec.apiKey}`,
         "X-API-Key": sec.apiKey
       },
+      redirect: "error",
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -4582,6 +5106,7 @@ async function adapterQuoteShipping(supplier, marketCode, totalUnits, productIds
         "X-API-Key": sec.apiKey
       },
       body: JSON.stringify({ marketCode, totalUnits, productIds }),
+      redirect: "error",
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -4630,7 +5155,7 @@ async function adapterSubmitOrder(supplier, order) {
         };
       }
     }
-    const shortHash = crypto3.createHash("sha1").update(order.orderRef).digest("hex").slice(0, 6).toUpperCase();
+    const shortHash = crypto4.createHash("sha1").update(order.orderRef).digest("hex").slice(0, 6).toUpperCase();
     const isExpress = order.shippingMethod.toLowerCase().includes("express");
     const carrierCode = isExpress ? "dhl_express" : "skynet_local";
     const carrierName = isExpress ? "DHL Express (Sandbox)" : "Skynet / Local Post (Sandbox)";
@@ -4668,6 +5193,7 @@ async function adapterSubmitOrder(supplier, order) {
         shippingAddressSummary: order.shippingAddressSummary,
         items: order.items
       }),
+      redirect: "error",
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -5945,10 +6471,10 @@ function verifySupplierWebhookSignature(supplierId, rawBody, signatureHeader) {
   if (!provided) {
     return { ok: false, error: "Missing X-Supplier-Signature header." };
   }
-  const expectedHex = crypto3.createHmac("sha256", webhookSecret).update(rawBody).digest("hex");
+  const expectedHex = crypto4.createHmac("sha256", webhookSecret).update(rawBody).digest("hex");
   const a = Buffer.from(expectedHex, "utf8");
   const b = Buffer.from(provided.toLowerCase(), "utf8");
-  if (a.length !== b.length || !crypto3.timingSafeEqual(a, b)) {
+  if (a.length !== b.length || !crypto4.timingSafeEqual(a, b)) {
     return { ok: false, error: "Invalid webhook HMAC-SHA256 signature." };
   }
   return { ok: true };
@@ -6068,6 +6594,7 @@ async function refreshOrderTracking(params) {
         const res = await fetch(`${urlCheck.url}/orders/${encodeURIComponent(order.supplierOrderRef)}/tracking`, {
           method: "GET",
           headers: { Authorization: `Bearer ${sec.apiKey}`, "X-API-Key": sec.apiKey },
+          redirect: "error",
           signal: controller.signal
         });
         clearTimeout(timer);
@@ -6154,7 +6681,7 @@ function verifyGuestOrderTracking(params) {
   }
   const expectedBuf = Buffer.from(order.customerEmail.trim().toLowerCase(), "utf8");
   const actualBuf = Buffer.from(email, "utf8");
-  if (expectedBuf.length !== actualBuf.length || !crypto3.timingSafeEqual(expectedBuf, actualBuf)) {
+  if (expectedBuf.length !== actualBuf.length || !crypto4.timingSafeEqual(expectedBuf, actualBuf)) {
     return { ok: false, error: "No matching order found for that reference and email address." };
   }
   return {
@@ -6447,10 +6974,146 @@ function getAdminShippingOverview(filters) {
 }
 
 // server/digital.ts
-import crypto4 from "node:crypto";
+import crypto6 from "node:crypto";
 import fs5 from "node:fs";
 import os4 from "node:os";
 import path5 from "node:path";
+
+// server/digitalObjectStore.ts
+import crypto5 from "node:crypto";
+var MAX_SPARK_FIRESTORE_BLOB_BYTES = 5 * 1024 * 1024;
+var DIGITAL_BLOB_CHUNK_RAW_BYTES = 450 * 1024;
+var EPHEMERAL_DEV_BLOB_KEY = crypto5.randomBytes(32);
+function resolveBlobEncryptionKey() {
+  const dedicated = (process.env.DIGITAL_FILE_ENCRYPTION_KEY || "").trim();
+  if (dedicated && dedicated.length >= 32 && !dedicated.startsWith("MY_")) {
+    return crypto5.createHash("sha256").update(`ogs-digital-file-enc-v2:${dedicated}`).digest();
+  }
+  if (dedicated && dedicated.length > 0 && !dedicated.startsWith("MY_")) {
+    throw new Error("DIGITAL_FILE_ENCRYPTION_KEY must be at least 32 characters long.");
+  }
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    throw new Error(
+      "DIGITAL_FILE_ENCRYPTION_KEY is required in production (must be separate from signing, admin, and service-account secrets)."
+    );
+  }
+  return EPHEMERAL_DEV_BLOB_KEY;
+}
+function makeDigitalBlobId(productId, version, checksumSha256) {
+  const raw = `${productId}::${version}::${checksumSha256.slice(0, 16)}`;
+  return toSafeFirestoreDocId(`blob_${crypto5.createHash("sha256").update(raw).digest("hex").slice(0, 40)}`);
+}
+async function savePrivateDigitalBlob(params) {
+  const db = params.dbOverride !== void 0 ? params.dbOverride : getActiveCoordinatorDb();
+  if (!db) {
+    return {
+      ok: false,
+      code: "STORAGE_NOT_CONFIGURED",
+      error: "Durable Firestore database is not configured; cannot persist encrypted digital asset."
+    };
+  }
+  if (params.buffer.length > MAX_SPARK_FIRESTORE_BLOB_BYTES) {
+    return {
+      ok: false,
+      code: "FILE_TOO_LARGE_FOR_SPARK",
+      error: `File (${params.buffer.length} bytes) exceeds the 5 MiB application safety cap for chunked Firestore storage (not a Firebase Spark plan guarantee). Larger digital files are disabled until an approved object storage backend is configured.`
+    };
+  }
+  try {
+    const key = resolveBlobEncryptionKey();
+    const checksumSha256 = crypto5.createHash("sha256").update(params.buffer).digest("hex");
+    const blobId = makeDigitalBlobId(params.productId, params.version, checksumSha256);
+    const iv = crypto5.randomBytes(12);
+    const cipher = crypto5.createCipheriv("aes-256-gcm", key, iv);
+    const encrypted = Buffer.concat([cipher.update(params.buffer), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    const chunkCount = Math.max(1, Math.ceil(encrypted.length / DIGITAL_BLOB_CHUNK_RAW_BYTES));
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    for (let i = 0; i < chunkCount; i++) {
+      const start = i * DIGITAL_BLOB_CHUNK_RAW_BYTES;
+      const slice = encrypted.subarray(start, Math.min(encrypted.length, start + DIGITAL_BLOB_CHUNK_RAW_BYTES));
+      const chunkDocId = `${blobId}_c${String(i).padStart(4, "0")}`;
+      await db.collection(SERVER_COLLECTIONS.digitalBlobChunks).doc(chunkDocId).set({
+        blobId,
+        index: i,
+        dataBase64: slice.toString("base64"),
+        byteLength: slice.length,
+        updatedAt: nowIso
+      });
+    }
+    await db.collection(SERVER_COLLECTIONS.digitalBlobs).doc(blobId).set({
+      blobId,
+      productId: params.productId.slice(0, 120),
+      version: params.version.slice(0, 40),
+      fileName: params.fileName.slice(0, 160),
+      mimeType: params.mimeType.slice(0, 120),
+      sizeBytes: params.buffer.length,
+      encryptedByteLength: encrypted.length,
+      chunkCount,
+      checksumSha256,
+      alg: "aes-256-gcm",
+      ivHex: iv.toString("hex"),
+      tagHex: authTag.toString("hex"),
+      backend: "firestore_chunked_encrypted",
+      createdAt: nowIso
+    });
+    return {
+      ok: true,
+      backend: "firestore_chunked_encrypted",
+      blobId,
+      checksumSha256,
+      chunkCount,
+      sizeBytes: params.buffer.length
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      code: "STORAGE_WRITE_FAILED",
+      error: err instanceof Error ? err.message : "Failed persisting encrypted digital blob."
+    };
+  }
+}
+async function readPrivateDigitalBlob(params) {
+  const cleanId = params.blobId.trim();
+  if (!cleanId) return null;
+  const db = params.dbOverride !== void 0 ? params.dbOverride : getActiveCoordinatorDb();
+  if (!db) return null;
+  try {
+    const metaSnap = await db.collection(SERVER_COLLECTIONS.digitalBlobs).doc(toSafeFirestoreDocId(cleanId)).get();
+    if (!metaSnap.exists) return null;
+    const meta = metaSnap.data();
+    if (meta.alg !== "aes-256-gcm" || !meta.ivHex || !meta.tagHex || !meta.checksumSha256 || typeof meta.chunkCount !== "number" || meta.chunkCount < 1) {
+      return null;
+    }
+    const encryptedParts = [];
+    for (let i = 0; i < meta.chunkCount; i++) {
+      const chunkDocId = `${toSafeFirestoreDocId(cleanId)}_c${String(i).padStart(4, "0")}`;
+      const chunkSnap = await db.collection(SERVER_COLLECTIONS.digitalBlobChunks).doc(chunkDocId).get();
+      if (!chunkSnap.exists) return null;
+      const chunkData = chunkSnap.data();
+      if (typeof chunkData.dataBase64 !== "string") return null;
+      encryptedParts.push(Buffer.from(chunkData.dataBase64, "base64"));
+    }
+    const encrypted = Buffer.concat(encryptedParts);
+    const key = resolveBlobEncryptionKey();
+    const decipher = crypto5.createDecipheriv("aes-256-gcm", key, Buffer.from(meta.ivHex, "hex"));
+    decipher.setAuthTag(Buffer.from(meta.tagHex, "hex"));
+    const plaintext = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+    const actualSha = crypto5.createHash("sha256").update(plaintext).digest("hex");
+    if (actualSha !== meta.checksumSha256) {
+      console.error(`[digital-object-store] SHA-256 integrity mismatch for blob ${cleanId}`);
+      return null;
+    }
+    return plaintext;
+  } catch (err) {
+    console.error(
+      `[digital-object-store] Failed reading encrypted blob ${cleanId}: ${err instanceof Error ? err.message : "unknown"}`
+    );
+    return null;
+  }
+}
+
+// server/digital.ts
 var MAX_DIGITAL_FILE_BYTES = 50 * 1024 * 1024;
 var BLOCKED_EXECUTABLE_EXTENSIONS = /* @__PURE__ */ new Set([
   ".html",
@@ -6525,7 +7188,7 @@ var ALLOWED_DIGITAL_EXTENSIONS = {
 };
 var STORE_FILE = path5.join(os4.tmpdir(), "ogs-market-digital-store-v1.json");
 var PRIVATE_VAULT_DIR = path5.resolve(os4.tmpdir(), "ogs-market-digital-vault");
-var EPHEMERAL_SIGNING_SECRET = crypto4.randomBytes(32).toString("hex");
+var EPHEMERAL_SIGNING_SECRET = crypto6.randomBytes(32).toString("hex");
 function getSigningSecret() {
   const configured = (process.env.DIGITAL_DOWNLOAD_SIGNING_SECRET || process.env.ADMIN_SECURITY_SECRET || "").trim();
   if (configured && configured.length >= 16 && !configured.startsWith("MY_")) {
@@ -6533,7 +7196,7 @@ function getSigningSecret() {
   }
   const saJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
   if (saJson.length >= 32 && !saJson.startsWith("MY_")) {
-    return crypto4.createHash("sha256").update(`ogs-digital-sign:${saJson}`).digest("hex");
+    return crypto6.createHash("sha256").update(`ogs-digital-sign:${saJson}`).digest("hex");
   }
   if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
     throw new Error("DIGITAL_DOWNLOAD_SIGNING_SECRET is required in production.");
@@ -6568,7 +7231,7 @@ function writeVaultFile(productId, version, safeFileName, buffer) {
   const abs = resolveVaultPathSafely(rel);
   fs5.mkdirSync(path5.dirname(abs), { recursive: true });
   fs5.writeFileSync(abs, buffer);
-  const checksumSha256 = crypto4.createHash("sha256").update(buffer).digest("hex");
+  const checksumSha256 = crypto6.createHash("sha256").update(buffer).digest("hex");
   return { relativePath: rel, checksumSha256 };
 }
 function seedBuiltinDigitalPackages() {
@@ -6726,6 +7389,10 @@ function saveStore() {
       scheduleDurableStoreSave("digital_store", digitalStore);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[digital] Refusing ephemeral /tmp write in production because durable Firestore is unavailable.");
+      return;
+    }
     fs5.writeFileSync(STORE_FILE, JSON.stringify(digitalStore, null, 2), "utf8");
   } catch {
   }
@@ -6870,7 +7537,7 @@ function createOrUpdateDigitalProduct(params) {
     return { ok: true, product: existing };
   }
   const slug = sanitizeSafeSegment(title.toLowerCase().replace(/\s+/g, "-"), "digital").slice(0, 40);
-  const newId = `${slug}-${crypto4.randomBytes(2).toString("hex")}`;
+  const newId = `${slug}-${crypto6.randomBytes(2).toString("hex")}`;
   const initialVersion = (params.version || "1.0.0").trim().slice(0, 32);
   const record = {
     id: newId,
@@ -6941,7 +7608,40 @@ async function uploadDigitalProductFile(params) {
       }
     }
   }
-  const saved = writeVaultFile(product.id, nextVersion, validation.safeFileName, params.buffer);
+  let vaultRelativePath = "";
+  let checksumSha256 = crypto6.createHash("sha256").update(params.buffer).digest("hex");
+  let blobId;
+  let blobBackend;
+  if (getActiveCoordinatorDb()) {
+    const blobSaved = await savePrivateDigitalBlob({
+      productId: product.id,
+      version: nextVersion,
+      fileName: validation.safeFileName,
+      mimeType: params.mimeType || validation.spec.mimes[0] || "application/octet-stream",
+      buffer: params.buffer
+    });
+    if (!blobSaved.ok) {
+      return {
+        ok: false,
+        statusCode: blobSaved.code === "FILE_TOO_LARGE_FOR_SPARK" ? 413 : 503,
+        error: blobSaved.error
+      };
+    }
+    blobId = blobSaved.blobId;
+    checksumSha256 = blobSaved.checksumSha256;
+    blobBackend = blobSaved.backend;
+  } else if (!isEphemeralTmpAllowed()) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: "Durable private storage is unavailable in production; refusing ephemeral /tmp upload."
+    };
+  } else {
+    const saved = writeVaultFile(product.id, nextVersion, validation.safeFileName, params.buffer);
+    vaultRelativePath = saved.relativePath;
+    checksumSha256 = saved.checksumSha256;
+    blobBackend = "local_dev_vault";
+  }
   const storagePath = params.firebaseStoragePath || `digital-products/${product.id}/v-${nextVersion}/${validation.safeFileName}`;
   const storageBucket = params.firebaseStorageBucket;
   const storageSynced = false;
@@ -6951,11 +7651,13 @@ async function uploadDigitalProductFile(params) {
     fileName: validation.safeFileName,
     mimeType: params.mimeType || validation.spec.mimes[0] || "application/octet-stream",
     fileSizeBytes: params.buffer.length,
-    checksumSha256: saved.checksumSha256,
-    vaultRelativePath: saved.relativePath,
+    checksumSha256,
+    vaultRelativePath,
     firebaseStoragePath: storagePath,
     firebaseStorageBucket: storageBucket,
     firebaseStorageSynced: storageSynced,
+    blobId,
+    blobBackend,
     uploadedAt: now,
     uploadedBy: params.adminEmail,
     releaseNotes: params.releaseNotes?.trim().slice(0, 300)
@@ -6969,6 +7671,8 @@ async function uploadDigitalProductFile(params) {
   product.firebaseStoragePath = verEntry.firebaseStoragePath;
   product.firebaseStorageBucket = verEntry.firebaseStorageBucket;
   product.firebaseStorageSynced = verEntry.firebaseStorageSynced;
+  product.blobId = verEntry.blobId;
+  product.blobBackend = verEntry.blobBackend;
   product.formatFamily = validation.spec.family;
   product.updatedAt = now;
   product.versionHistory.unshift(verEntry);
@@ -7053,9 +7757,11 @@ async function grantDigitalDeliveryForVerifiedOrder(params) {
       duplicateSkipped++;
       continue;
     }
-    const hasFile = Boolean(prod.vaultRelativePath && fs5.existsSync(resolveVaultPathSafely(prod.vaultRelativePath)));
-    const delivery = {
-      deliveryId: `DEL-${Date.now().toString(36).toUpperCase()}-${crypto4.randomBytes(2).toString("hex").toUpperCase()}`,
+    const hasFile = Boolean(
+      prod.blobId || prod.vaultRelativePath && fs5.existsSync(resolveVaultPathSafely(prod.vaultRelativePath))
+    );
+    const deliveryCandidate = {
+      deliveryId: `DEL-${Date.now().toString(36).toUpperCase()}-${crypto6.randomBytes(2).toString("hex").toUpperCase()}`,
       orderRef: params.orderRef,
       txRef: params.txRef,
       userId: params.userId,
@@ -7074,14 +7780,33 @@ async function grantDigitalDeliveryForVerifiedOrder(params) {
       createdAt: now,
       updatedAt: now
     };
+    const atomicGrant = await atomicGrantDigitalDelivery({
+      orderRef: params.orderRef,
+      productId: prod.id,
+      deliveryRecord: deliveryCandidate
+    });
+    if (atomicGrant.mode === "error") {
+      appendDigitalAudit(
+        "digital-delivery",
+        "DIGITAL_DELIVERY_TX_ERROR",
+        params.orderRef,
+        `Atomic entitlement transaction failed for ${prod.id}: ${atomicGrant.error}`
+      );
+      continue;
+    }
+    if (atomicGrant.mode === "committed" && !atomicGrant.created) {
+      duplicateSkipped++;
+      continue;
+    }
+    const delivery = atomicGrant.record;
     if (!hasFile) {
       delivery.emailStatus = "failed";
-      delivery.emailDetail = "Product file binary missing from private vault; delivery flagged for admin attention.";
+      delivery.emailDetail = "Product file binary missing from durable storage; delivery flagged for admin attention.";
       appendDigitalAudit(
         "digital-delivery",
         "DIGITAL_DELIVERY_FAILED_NO_FILE",
         delivery.deliveryId,
-        `Delivery ${delivery.deliveryId} for ${prod.title} marked failed because vault binary is missing.`
+        `Delivery ${delivery.deliveryId} for ${prod.title} marked failed because file binary is missing.`
       );
     }
     digitalStore.deliveries.unshift(delivery);
@@ -7203,10 +7928,10 @@ function issueSignedDownloadToken(params) {
     p: params.delivery.productId,
     v: version,
     exp,
-    n: crypto4.randomBytes(6).toString("hex")
+    n: crypto6.randomBytes(6).toString("hex")
   };
   const payloadB64 = Buffer.from(JSON.stringify(payloadObj), "utf8").toString("base64url");
-  const sig = crypto4.createHmac("sha256", getSigningSecret()).update(payloadB64).digest("base64url");
+  const sig = crypto6.createHmac("sha256", getSigningSecret()).update(payloadB64).digest("base64url");
   return {
     token: `${payloadB64}.${sig}`,
     expiresAt: new Date(exp).toISOString(),
@@ -7219,10 +7944,10 @@ function verifySignedDownloadToken(token) {
     return { ok: false, code: "INVALID_TOKEN", error: "Malformed signed download token." };
   }
   const [payloadB64, providedSig] = parts;
-  const expectedSig = crypto4.createHmac("sha256", getSigningSecret()).update(payloadB64).digest("base64url");
+  const expectedSig = crypto6.createHmac("sha256", getSigningSecret()).update(payloadB64).digest("base64url");
   const bufA = Buffer.from(providedSig, "utf8");
   const bufB = Buffer.from(expectedSig, "utf8");
-  if (bufA.length !== bufB.length || !crypto4.timingSafeEqual(bufA, bufB)) {
+  if (bufA.length !== bufB.length || !crypto6.timingSafeEqual(bufA, bufB)) {
     return { ok: false, code: "INVALID_TOKEN", error: "Invalid cryptographic download signature." };
   }
   try {
@@ -7244,7 +7969,7 @@ function verifySignedDownloadToken(token) {
 }
 function recordDownloadEvent(evt) {
   digitalStore.downloadEvents.unshift({
-    id: `DL-${Date.now().toString(36).toUpperCase()}-${crypto4.randomBytes(2).toString("hex").toUpperCase()}`,
+    id: `DL-${Date.now().toString(36).toUpperCase()}-${crypto6.randomBytes(2).toString("hex").toUpperCase()}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     ...evt
   });
@@ -7458,7 +8183,82 @@ function redeemSignedDownloadToken(token) {
     version: payload.v
   };
 }
-async function fetchPrivateDigitalStorageBuffer(_storagePath) {
+async function redeemSignedDownloadTokenAtomic(token) {
+  const verified = verifySignedDownloadToken(token);
+  if (!verified.ok) {
+    return redeemSignedDownloadToken(token);
+  }
+  const payload = verified.payload;
+  const localDelivery = digitalStore.deliveries.find((d) => d.deliveryId === payload.d);
+  const product = digitalStore.products.find((p) => p.id === (localDelivery?.productId || payload.p));
+  if (!product) {
+    return { ok: false, statusCode: 404, code: "PRODUCT_NOT_FOUND", error: "Digital product record missing." };
+  }
+  if (product.status === "archived") {
+    return { ok: false, statusCode: 403, code: "PRODUCT_ARCHIVED", error: "Product has been archived." };
+  }
+  const versionSpec = product.versionHistory.find((v) => v.version === payload.v) || product.versionHistory[0];
+  const relPath = versionSpec?.vaultRelativePath || product.vaultRelativePath;
+  const blobId = versionSpec?.blobId || product.blobId;
+  const fileName = versionSpec?.fileName || product.fileName || `${product.id}.bin`;
+  const mimeType = versionSpec?.mimeType || product.mimeType || "application/octet-stream";
+  const syncedStoragePath = versionSpec?.firebaseStorageSynced ? versionSpec.firebaseStoragePath : product.firebaseStorageSynced ? product.firebaseStoragePath : void 0;
+  if (!relPath && !blobId && !syncedStoragePath) {
+    return { ok: false, statusCode: 404, code: "FILE_MISSING", error: "Digital product file has not been uploaded yet." };
+  }
+  const absPath = relPath && isEphemeralTmpAllowed() ? resolveVaultPathSafely(relPath) : "";
+  const localExists = Boolean(absPath && fs5.existsSync(absPath));
+  if (!localExists && !blobId && !syncedStoragePath) {
+    return { ok: false, statusCode: 404, code: "FILE_MISSING", error: "Stored digital binary missing from durable storage." };
+  }
+  const quotaResult = await atomicRedeemDigitalDownloadQuota({
+    deliveryId: payload.d,
+    fallbackRecord: localDelivery
+  });
+  if (quotaResult.mode === "local_only") {
+    return redeemSignedDownloadToken(token);
+  }
+  if (!quotaResult.ok) {
+    const code = quotaResult.mode === "error" ? "STORAGE_UNAVAILABLE" : quotaResult.code;
+    const statusCode = code === "NOT_FOUND" ? 404 : code === "STORAGE_UNAVAILABLE" ? 503 : 403;
+    return { ok: false, statusCode, code, error: quotaResult.error };
+  }
+  const delivery = localDelivery || quotaResult.record;
+  if (localDelivery) {
+    localDelivery.downloadsUsed = quotaResult.downloadsUsed;
+    localDelivery.lastDownloadAt = String(quotaResult.record.lastDownloadAt || (/* @__PURE__ */ new Date()).toISOString());
+    localDelivery.updatedAt = localDelivery.lastDownloadAt;
+  }
+  const fileSizeBytes = localExists ? fs5.statSync(absPath).size : Number(versionSpec?.fileSizeBytes || product.fileSizeBytes || 0);
+  recordDownloadEvent({
+    deliveryId: delivery.deliveryId,
+    orderRef: delivery.orderRef,
+    userId: delivery.userId,
+    customerEmail: delivery.customerEmail,
+    productId: delivery.productId,
+    productTitle: delivery.productTitle,
+    version: payload.v,
+    fileName,
+    outcome: "completed",
+    detail: `Served ${fileName} (v${payload.v}) \u2022 download ${quotaResult.downloadsUsed} of ${quotaResult.maxDownloads}.`
+  });
+  return {
+    ok: true,
+    filePath: localExists ? absPath : "",
+    storagePath: syncedStoragePath,
+    blobId,
+    fileName,
+    mimeType,
+    fileSizeBytes,
+    delivery,
+    version: payload.v
+  };
+}
+async function fetchPrivateDigitalStorageBuffer(storagePathOrBlobId) {
+  if (!storagePathOrBlobId) return null;
+  if (storagePathOrBlobId.startsWith("blob_")) {
+    return readPrivateDigitalBlob({ blobId: storagePathOrBlobId });
+  }
   return null;
 }
 function getCustomerDigitalLibrary(params) {
@@ -7597,7 +8397,7 @@ function getDigitalHealthSummary() {
 }
 
 // server/subscriptions.ts
-import crypto5 from "node:crypto";
+import crypto7 from "node:crypto";
 import fs6 from "node:fs";
 import os5 from "node:os";
 import path6 from "node:path";
@@ -7659,9 +8459,34 @@ function isSafeHttpsUrl(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "https:") return false;
-    const host = parsed.hostname.toLowerCase();
-    if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0.0.0.0" || host === "169.254.169.254" || host.startsWith("10.") || host.startsWith("192.168.") || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) || host.endsWith(".local")) {
+    const h = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+    if (!h) return false;
+    if (h === "localhost" || h.endsWith(".localhost") || h === "metadata.google.internal" || h === "metadata.goog" || h.endsWith(".local") || h.endsWith(".internal")) {
       return false;
+    }
+    if (h.includes(":")) {
+      if (h === "::" || h === "::1" || /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(h) || /^f[cd][0-9a-f]{0,2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h) || /^::ffff:/.test(h) || /^0*:0*:0*:0*:0*:ffff:/.test(h) || /^64:ff9b:/.test(h) || /^2002:/.test(h) || /^2001:db8:/.test(h) || /^ff[0-9a-f]{2}:/.test(h)) {
+        return false;
+      }
+      return true;
+    }
+    if (/^(?:0x[0-9a-f]+|\d+)$/.test(h)) return false;
+    const parts = h.split(".");
+    if (parts.length >= 2 && parts.length <= 4 && parts.every((p) => /^(?:0x[0-9a-f]+|\d+)$/.test(p))) {
+      if (parts.length !== 4) return false;
+      const octets = parts.map((p) => p.startsWith("0x") ? Number.parseInt(p, 16) : p.startsWith("0") && p.length > 1 ? Number.parseInt(p, 8) : Number.parseInt(p, 10));
+      if (octets.some((o) => !Number.isFinite(o) || o < 0 || o > 255)) return false;
+      const [a, b] = octets;
+      if (a === 0 || a === 10 || a === 127) return false;
+      if (a === 100 && b >= 64 && b <= 127) return false;
+      if (a === 169 && b === 254) return false;
+      if (a === 172 && b >= 16 && b <= 31) return false;
+      if (a === 192 && b === 168) return false;
+      if (a === 192 && b === 0 && (octets[2] === 0 || octets[2] === 2)) return false;
+      if (a === 198 && (b === 18 || b === 19)) return false;
+      if (a === 198 && b === 51 && octets[2] === 100) return false;
+      if (a === 203 && b === 0 && octets[2] === 113) return false;
+      if (a >= 224) return false;
     }
     return true;
   } catch {
@@ -7994,13 +8819,17 @@ function saveStore2() {
       scheduleDurableStoreSave("subscriptions_store", subStore);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[subscriptions] Refusing ephemeral /tmp write in production because durable Firestore is unavailable.");
+      return;
+    }
     fs6.writeFileSync(STORE_FILE2, JSON.stringify(subStore, null, 2), { encoding: "utf8", mode: 384 });
   } catch {
   }
 }
 function appendAudit2(actor, action, targetId, outcome, detail) {
   subStore.auditLogs.unshift({
-    id: `SAUD-${Date.now().toString(36).toUpperCase()}-${crypto5.randomBytes(2).toString("hex").toUpperCase()}`,
+    id: `SAUD-${Date.now().toString(36).toUpperCase()}-${crypto7.randomBytes(2).toString("hex").toUpperCase()}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     actor: actor.slice(0, 120),
     action,
@@ -8136,7 +8965,7 @@ function upsertSubscriptionSupplier(params) {
   }
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "sub-sup";
   const newSupplier = {
-    id: `sub-sup-${slug}-${crypto5.randomBytes(2).toString("hex")}`,
+    id: `sub-sup-${slug}-${crypto7.randomBytes(2).toString("hex")}`,
     name,
     adapterType,
     isSandboxMock,
@@ -8260,6 +9089,7 @@ async function testSubscriptionSupplierConnection(params) {
         Authorization: `Bearer ${apiKey}`,
         Accept: "application/json"
       },
+      redirect: "error",
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -8363,7 +9193,7 @@ function upsertSubscriptionProduct(params) {
   }
   const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "sub-plan";
   const record = {
-    id: `${slug}-${crypto5.randomBytes(2).toString("hex")}`,
+    id: `${slug}-${crypto7.randomBytes(2).toString("hex")}`,
     title,
     brand: (params.brand || title.split(" ")[0] || "OGS Partner").trim().slice(0, 64),
     category: params.category || "Productivity Tools",
@@ -8438,6 +9268,7 @@ async function callSupplierAvailability(supplier, product) {
     const resp = await fetch(url, {
       method: "GET",
       headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      redirect: "error",
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -8482,7 +9313,7 @@ async function dispatchSupplierActivation(params) {
   }
   if (supplier.isSandboxMock) {
     const latency = 22 + Math.floor(Math.random() * 25);
-    const ref = `SBX-SUB-${crypto5.randomBytes(4).toString("hex").toUpperCase()}`;
+    const ref = `SBX-SUB-${crypto7.randomBytes(4).toString("hex").toUpperCase()}`;
     if (supplier.sandboxScenario === "api_error") {
       const err = `Supplier "${supplier.name}" API temporarily unavailable (simulated 503 timeout). Safe to retry.`;
       updateSupplierMetrics(supplier, "activation_fail", latency, err);
@@ -8537,6 +9368,7 @@ async function dispatchSupplierActivation(params) {
         orderRef: params.orderRef,
         durationDays: product.durationDays
       }),
+      redirect: "error",
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -8607,7 +9439,7 @@ async function dispatchSupplierRenewal(params) {
       updateSupplierMetrics(supplier, "renewal_fail", latency, err);
       return { ok: false, error: err };
     }
-    const ref = `SBX-REN-${crypto5.randomBytes(4).toString("hex").toUpperCase()}`;
+    const ref = `SBX-REN-${crypto7.randomBytes(4).toString("hex").toUpperCase()}`;
     updateSupplierMetrics(supplier, "renewal_ok", latency);
     return { ok: true, supplierTxRef: ref };
   }
@@ -8633,6 +9465,7 @@ async function dispatchSupplierRenewal(params) {
         customerEmail: subscription.customerEmail,
         durationDays: product.durationDays
       }),
+      redirect: "error",
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -8678,7 +9511,8 @@ async function dispatchSupplierCancellation(params) {
         subscriptionId: subscription.subscriptionId,
         supplierTxRef: subscription.supplierTxRef,
         customerEmail: subscription.customerEmail
-      })
+      }),
+      redirect: "error"
     });
     if (!resp.ok) {
       return { ok: false, error: `Partner cancel returned HTTP ${resp.status}.` };
@@ -8713,7 +9547,7 @@ async function recordCustomerNotification(sub, supplierName, event, title, messa
   });
   const whatsappStatus = isWhatsAppConfigured() ? "queued_provider_pending" : "not_configured";
   sub.notifications.unshift({
-    id: `SNOT-${Date.now().toString(36).toUpperCase()}-${crypto5.randomBytes(2).toString("hex").toUpperCase()}`,
+    id: `SNOT-${Date.now().toString(36).toUpperCase()}-${crypto7.randomBytes(2).toString("hex").toUpperCase()}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     event,
     title,
@@ -8784,7 +9618,7 @@ async function activateSubscriptionsForVerifiedOrder(params) {
     const supplier = subStore.suppliers.find((s) => s.id === prod.supplierId);
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
-    const subId = `SUB-${nowMs.toString(36).toUpperCase()}-${crypto5.randomBytes(2).toString("hex").toUpperCase()}`;
+    const subId = `SUB-${nowMs.toString(36).toUpperCase()}-${crypto7.randomBytes(2).toString("hex").toUpperCase()}`;
     const targetEmail = (entry.activationEmail || params.customerEmail).trim().slice(0, 160);
     const record = {
       subscriptionId: subId,
@@ -9292,6 +10126,7 @@ async function refreshSubscriptionActivationStatus(params) {
     const resp = await fetch(url, {
       method: "GET",
       headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      redirect: "error",
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -9408,11 +10243,11 @@ async function processSubscriptionSupplierWebhook(params) {
     };
   }
   const sigClean = (params.signatureHeader || "").trim().replace(/^sha256=/i, "");
-  const expectedSig = crypto5.createHmac("sha256", secret).update(params.rawBody).digest("hex");
+  const expectedSig = crypto7.createHmac("sha256", secret).update(params.rawBody).digest("hex");
   const bufA = Buffer.from(sigClean, "utf8");
   const bufB = Buffer.from(expectedSig, "utf8");
-  const sigValid = bufA.length > 0 && bufA.length === bufB.length && crypto5.timingSafeEqual(bufA, bufB);
-  const eventId = String(params.parsedBody.eventId || crypto5.createHash("sha256").update(params.rawBody).digest("hex").slice(0, 16));
+  const sigValid = bufA.length > 0 && bufA.length === bufB.length && crypto7.timingSafeEqual(bufA, bufB);
+  const eventId = String(params.parsedBody.eventId || crypto7.createHash("sha256").update(params.rawBody).digest("hex").slice(0, 16));
   const eventType = String(params.parsedBody.event || "activation.update");
   const supplierTxRef = String(params.parsedBody.supplierTxRef || "");
   if (!sigValid) {
@@ -9724,13 +10559,13 @@ function getSubscriptionHealthSummary() {
 }
 
 // server/customerSecurity.ts
-import crypto7 from "node:crypto";
+import crypto9 from "node:crypto";
 import fs8 from "node:fs";
 import os7 from "node:os";
 import path8 from "node:path";
 
 // server/adminSecurity.ts
-import crypto6 from "node:crypto";
+import crypto8 from "node:crypto";
 
 // server/assistant.ts
 import fs7 from "node:fs";
@@ -9774,6 +10609,10 @@ function saveStore3() {
     if (store.proposals.length > 150) store.proposals.length = 150;
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("assistant_store", store);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[assistant] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
     fs7.writeFileSync(STORE_FILE3, JSON.stringify(store, null, 2), "utf8");
@@ -11082,7 +11921,7 @@ function getStorage() {
 }
 var recentAuditRingCache = [];
 function sha256Hex(value) {
-  return crypto6.createHash("sha256").update(value).digest("hex");
+  return crypto8.createHash("sha256").update(value).digest("hex");
 }
 function parseCookies(req) {
   const header = req.headers.cookie || "";
@@ -11176,7 +12015,7 @@ function validateCsrfRequest(req, session) {
       return false;
     }
     try {
-      if (crypto6.timingSafeEqual(Buffer.from(csrfHeader), Buffer.from(session.csrfToken))) {
+      if (crypto8.timingSafeEqual(Buffer.from(csrfHeader), Buffer.from(session.csrfToken))) {
         const originHeaderCheck = String(req.headers.origin || "").trim();
         if (originHeaderCheck) {
           try {
@@ -11225,7 +12064,7 @@ function validateCsrfRequest(req, session) {
 }
 function buildAuditEvent(params) {
   return {
-    id: `SEC-${Date.now().toString(36).toUpperCase()}-${crypto6.randomBytes(3).toString("hex")}`,
+    id: `SEC-${Date.now().toString(36).toUpperCase()}-${crypto8.randomBytes(3).toString("hex")}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     eventType: params.eventType,
     severity: params.severity,
@@ -11292,11 +12131,11 @@ function isFreshGoogleAuth(decoded) {
   return ageSec >= 0 && ageSec <= FRESH_GOOGLE_AUTH_WINDOW_SEC;
 }
 async function issueTrustedDeviceCookie(req, res, actorUid, actorEmail, customLabel) {
-  const rawToken = crypto6.randomBytes(32).toString("base64url");
+  const rawToken = crypto8.randomBytes(32).toString("base64url");
   const now = Date.now();
   const uaSummary = summarizeUserAgent(req);
   const device = {
-    id: `DEV-${Date.now().toString(36).toUpperCase()}-${crypto6.randomBytes(3).toString("hex")}`,
+    id: `DEV-${Date.now().toString(36).toUpperCase()}-${crypto8.randomBytes(3).toString("hex")}`,
     tokenHash: sha256Hex(rawToken),
     uid: actorUid,
     email: actorEmail.toLowerCase(),
@@ -11319,8 +12158,8 @@ async function issueTrustedDeviceCookie(req, res, actorUid, actorEmail, customLa
   return device;
 }
 async function createAdminSession(params) {
-  const rawToken = crypto6.randomBytes(32).toString("base64url");
-  const csrfToken = crypto6.randomBytes(24).toString("base64url");
+  const rawToken = crypto8.randomBytes(32).toString("base64url");
+  const csrfToken = crypto8.randomBytes(24).toString("base64url");
   const now = Date.now();
   let deviceId = params.existingDeviceId;
   if (params.trustDevice && !deviceId) {
@@ -11334,7 +12173,7 @@ async function createAdminSession(params) {
     deviceId = dev.id;
   }
   const session = {
-    id: `SES-${Date.now().toString(36).toUpperCase()}-${crypto6.randomBytes(3).toString("hex")}`,
+    id: `SES-${Date.now().toString(36).toUpperCase()}-${crypto8.randomBytes(3).toString("hex")}`,
     tokenHash: sha256Hex(rawToken),
     csrfToken,
     uid: params.decoded.uid,
@@ -11627,15 +12466,15 @@ var WEAK_CUSTOMER_PINS = /* @__PURE__ */ new Set([
   "2026",
   "6969"
 ]);
-var EPHEMERAL_CUSTOMER_PEPPER = crypto7.randomBytes(32);
+var EPHEMERAL_CUSTOMER_PEPPER = crypto9.randomBytes(32);
 function getCustomerPepper() {
   const envPepper = (process.env.CUSTOMER_PIN_PEPPER || "").trim();
   if (envPepper.length >= 16 && !envPepper.startsWith("MY_")) {
-    return crypto7.createHash("sha256").update(envPepper).digest();
+    return crypto9.createHash("sha256").update(envPepper).digest();
   }
   const saJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
   if (saJson.length >= 32 && !saJson.startsWith("MY_")) {
-    return crypto7.createHash("sha256").update(`ogs-customer-pepper:${saJson}`).digest();
+    return crypto9.createHash("sha256").update(`ogs-customer-pepper:${saJson}`).digest();
   }
   if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
     throw new Error("CUSTOMER_PIN_PEPPER is required in production.");
@@ -11643,10 +12482,10 @@ function getCustomerPepper() {
   return EPHEMERAL_CUSTOMER_PEPPER;
 }
 function sha256Hex2(value) {
-  return crypto7.createHash("sha256").update(value).digest("hex");
+  return crypto9.createHash("sha256").update(value).digest("hex");
 }
 function hashPhoneKey(e164) {
-  return crypto7.createHmac("sha256", getCustomerPepper()).update(`phone:${e164.trim()}`).digest("hex");
+  return crypto9.createHmac("sha256", getCustomerPepper()).update(`phone:${e164.trim()}`).digest("hex");
 }
 function hashEmailForLog(email) {
   return sha256Hex2(`email:${email.trim().toLowerCase()}`).slice(0, 16);
@@ -11715,6 +12554,10 @@ function saveStore4() {
       scheduleDurableStoreSave("customer_security", custStore);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[customerSecurity] Refusing ephemeral /tmp write in production because durable Firestore is unavailable.");
+      return;
+    }
     fs8.writeFileSync(STORE_FILE4, JSON.stringify(custStore, null, 2), { mode: 384 });
   } catch {
   }
@@ -11739,7 +12582,7 @@ function getOrCreateAccount(uid, email) {
 }
 function recordCustomerSecurityEvent(params) {
   const event = {
-    id: `CSE-${Date.now().toString(36).toUpperCase()}-${crypto7.randomBytes(2).toString("hex")}`,
+    id: `CSE-${Date.now().toString(36).toUpperCase()}-${crypto9.randomBytes(2).toString("hex")}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     uid: params.uid,
     eventType: params.eventType,
@@ -11799,7 +12642,7 @@ function validateCustomerCsrf(req, session) {
   if (session && csrfHeader) {
     if (csrfHeader.length !== session.csrfToken.length) return false;
     try {
-      return crypto7.timingSafeEqual(Buffer.from(csrfHeader), Buffer.from(session.csrfToken));
+      return crypto9.timingSafeEqual(Buffer.from(csrfHeader), Buffer.from(session.csrfToken));
     } catch {
       return false;
     }
@@ -11810,9 +12653,9 @@ function validateCustomerCsrf(req, session) {
   return false;
 }
 function deriveCustomerPinVerifier(pin) {
-  const salt = crypto7.randomBytes(16);
-  const peppered = crypto7.createHmac("sha256", getCustomerPepper()).update(pin).digest();
-  const derived = crypto7.scryptSync(peppered, salt, 32, { N: 16384, r: 8, p: 1 });
+  const salt = crypto9.randomBytes(16);
+  const peppered = crypto9.createHmac("sha256", getCustomerPepper()).update(pin).digest();
+  const derived = crypto9.scryptSync(peppered, salt, 32, { N: 16384, r: 8, p: 1 });
   return {
     algo: "scrypt-v1",
     saltHex: salt.toString("hex"),
@@ -11827,13 +12670,13 @@ function compareCustomerPin(pin, verifier) {
   try {
     const salt = Buffer.from(verifier.saltHex, "hex");
     const expected = Buffer.from(verifier.hashHex, "hex");
-    const peppered = crypto7.createHmac("sha256", getCustomerPepper()).update(pin).digest();
-    const derived = crypto7.scryptSync(peppered, salt, expected.length, {
+    const peppered = crypto9.createHmac("sha256", getCustomerPepper()).update(pin).digest();
+    const derived = crypto9.scryptSync(peppered, salt, expected.length, {
       N: verifier.n,
       r: verifier.r,
       p: verifier.p
     });
-    return crypto7.timingSafeEqual(derived, expected);
+    return crypto9.timingSafeEqual(derived, expected);
   } catch {
     return false;
   }
@@ -12102,7 +12945,7 @@ function getOrIssueDeviceCookieToken(req, res) {
   if (existing && existing.length >= 24) {
     return { rawToken: existing, tokenHash: sha256Hex2(existing), isNew: false };
   }
-  const fresh = crypto7.randomBytes(32).toString("base64url");
+  const fresh = crypto9.randomBytes(32).toString("base64url");
   if (res) {
     setHardenedCookie(req, res, CUSTOMER_DEVICE_COOKIE, fresh, DEVICE_COOKIE_MAX_AGE_SEC);
   }
@@ -12234,7 +13077,7 @@ function registerOrRefreshCustomerSession(params) {
   if (!device) {
     const safeLabel = String(params.deviceLabel || "").trim().slice(0, 60) || summarizeUserAgent(params.req);
     device = {
-      deviceId: `DEV-${Date.now().toString(36).toUpperCase()}-${crypto7.randomBytes(3).toString("hex")}`,
+      deviceId: `DEV-${Date.now().toString(36).toUpperCase()}-${crypto9.randomBytes(3).toString("hex")}`,
       tokenHash: deviceCookie.tokenHash,
       uid: params.decoded.uid,
       email: acct.email,
@@ -12258,11 +13101,11 @@ function registerOrRefreshCustomerSession(params) {
     saveStore4();
     return { ok: true, session: existingSession, device, replacedPrevious, singleAccountWarning };
   }
-  const rawSid = crypto7.randomBytes(32).toString("base64url");
-  const csrfToken = crypto7.randomBytes(24).toString("base64url");
+  const rawSid = crypto9.randomBytes(32).toString("base64url");
+  const csrfToken = crypto9.randomBytes(24).toString("base64url");
   const nowMs = Date.now();
   const session = {
-    id: `CSES-${nowMs.toString(36).toUpperCase()}-${crypto7.randomBytes(2).toString("hex")}`,
+    id: `CSES-${nowMs.toString(36).toUpperCase()}-${crypto9.randomBytes(2).toString("hex")}`,
     tokenHash: sha256Hex2(rawSid),
     csrfToken,
     uid: params.decoded.uid,
@@ -12366,7 +13209,7 @@ function revokeAllCustomerSessionsAndTokens(params) {
 }
 function createRecoveryRequest(params) {
   const rec = {
-    id: `REC-${Date.now().toString(36).toUpperCase()}-${crypto7.randomBytes(2).toString("hex")}`,
+    id: `REC-${Date.now().toString(36).toUpperCase()}-${crypto9.randomBytes(2).toString("hex")}`,
     createdAt: (/* @__PURE__ */ new Date()).toISOString(),
     type: params.type,
     emailMasked: maskEmail(params.email),
@@ -12503,6 +13346,10 @@ function saveExpenseStore() {
   try {
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("analytics_expenses", expenseStore);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[analytics] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
     fs9.writeFileSync(EXPENSES_FILE, JSON.stringify(expenseStore, null, 2), { mode: 384 });
@@ -12682,7 +13529,7 @@ function recordOperatingExpense(params) {
   const rateFromUsd = fx.ratesFromUsd[curr] || 1;
   const amountUsd = curr === "USD" ? Number(rawAmount.toFixed(2)) : Number((rawAmount / rateFromUsd).toFixed(2));
   const record = {
-    id: `EXP-${Date.now().toString(36).toUpperCase()}-${crypto8.randomBytes(2).toString("hex").toUpperCase()}`,
+    id: `EXP-${Date.now().toString(36).toUpperCase()}-${crypto10.randomBytes(2).toString("hex").toUpperCase()}`,
     title: cleanTitle,
     category: cleanCat,
     amountUsd,
@@ -13575,7 +14422,7 @@ ${xrefOffset}
 }
 
 // server/marketing.ts
-import crypto9 from "node:crypto";
+import crypto11 from "node:crypto";
 import fs10 from "node:fs";
 import os9 from "node:os";
 import path10 from "node:path";
@@ -13737,13 +14584,17 @@ function saveStore5() {
       scheduleDurableStoreSave("marketing_store", store2);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[marketing] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
+      return;
+    }
     fs10.writeFileSync(STORE_FILE5, JSON.stringify(store2, null, 2), { mode: 384 });
   } catch {
   }
 }
 function hashIdentifier(value) {
   const norm = value.trim().toLowerCase();
-  return crypto9.createHash("sha256").update(`ogs-mkt:${norm}`).digest("hex").slice(0, 32);
+  return crypto11.createHash("sha256").update(`ogs-mkt:${norm}`).digest("hex").slice(0, 32);
 }
 function maskEmail3(email) {
   const parts = email.trim().toLowerCase().split("@");
@@ -13766,7 +14617,7 @@ function sanitizeCode(raw) {
 function sanitizeTrackingToken(raw) {
   const cleaned = (raw || "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
   if (!cleaned || cleaned.includes("@")) {
-    return `ogs_s_${crypto9.randomBytes(8).toString("hex")}`;
+    return `ogs_s_${crypto11.randomBytes(8).toString("hex")}`;
   }
   return cleaned;
 }
@@ -13890,7 +14741,7 @@ function recordMarketingEvent(input) {
     return { ok: true, recorded: false, reason: "private_route_excluded" };
   }
   store2.events.push({
-    id: `evt_${crypto9.randomBytes(6).toString("hex")}`,
+    id: `evt_${crypto11.randomBytes(6).toString("hex")}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     sessionToken,
     eventType: input.eventType,
@@ -13932,7 +14783,7 @@ async function subscribeNewsletter(input) {
       message: "You are already subscribed to OGS Market updates."
     };
   }
-  const unsubToken = crypto9.randomBytes(20).toString("hex");
+  const unsubToken = crypto11.randomBytes(20).toString("hex");
   const record = existing ? {
     ...existing,
     name: input.name?.trim().slice(0, 80) || existing.name,
@@ -13944,7 +14795,7 @@ async function subscribeNewsletter(input) {
     unsubscribedAt: void 0,
     unsubscribeToken: unsubToken
   } : {
-    id: `sub_${crypto9.randomBytes(6).toString("hex")}`,
+    id: `sub_${crypto11.randomBytes(6).toString("hex")}`,
     email,
     name: input.name?.trim().slice(0, 80),
     marketCode,
@@ -14031,7 +14882,7 @@ function recordAbandonedCartSnapshot(input) {
     existing.updatedAt = now;
   } else {
     existing = {
-      id: `cart_${crypto9.randomBytes(6).toString("hex")}`,
+      id: `cart_${crypto11.randomBytes(6).toString("hex")}`,
       sessionToken,
       customerEmail: email,
       customerName: input.customerName?.trim().slice(0, 80),
@@ -14053,7 +14904,7 @@ function recordAbandonedCartSnapshot(input) {
 function getOrCreateCustomerReferral(input) {
   const existing = store2.referrals.find((r) => r.ownerUid === input.uid);
   if (existing) return existing;
-  const shortHash = crypto9.randomBytes(3).toString("hex").toUpperCase();
+  const shortHash = crypto11.randomBytes(3).toString("hex").toUpperCase();
   const code = `OGSREF-${shortHash}`;
   const profile = {
     code,
@@ -14081,7 +14932,7 @@ function applyCustomerReferralCode(input) {
   if (referrer.ownerUid === input.refereeUid || referrer.ownerEmailHash === refEmailHash) {
     referrer.blockedAttempts += 1;
     store2.referralRedemptions.unshift({
-      id: `rr_${crypto9.randomBytes(6).toString("hex")}`,
+      id: `rr_${crypto11.randomBytes(6).toString("hex")}`,
       code: cleanCode,
       referrerUid: referrer.ownerUid,
       refereeUid: input.refereeUid,
@@ -14107,7 +14958,7 @@ function applyCustomerReferralCode(input) {
     return { ok: false, statusCode: 400, error: "This referral code has reached its reward limit." };
   }
   const redemption = {
-    id: `rr_${crypto9.randomBytes(6).toString("hex")}`,
+    id: `rr_${crypto11.randomBytes(6).toString("hex")}`,
     code: cleanCode,
     referrerUid: referrer.ownerUid,
     refereeUid: input.refereeUid,
@@ -14202,7 +15053,7 @@ function upsertMarketingCampaign(input) {
     return { ok: true, campaign: existing };
   }
   const rec = {
-    id: `camp_${crypto9.randomBytes(5).toString("hex")}`,
+    id: `camp_${crypto11.randomBytes(5).toString("hex")}`,
     name,
     channel: input.channel,
     targetMarket: input.targetMarket,
@@ -14305,7 +15156,7 @@ async function triggerAbandonedCartRecovery(cartId) {
     return { ok: false, statusCode: 400, error: "Customer has unsubscribed from promotional emails." };
   }
   const baseUrl = getAppBaseUrl();
-  const unsubToken = store2.subscribers.find((s) => s.email === cart.customerEmail)?.unsubscribeToken || crypto9.randomBytes(16).toString("hex");
+  const unsubToken = store2.subscribers.find((s) => s.email === cart.customerEmail)?.unsubscribeToken || crypto11.randomBytes(16).toString("hex");
   const mail = await sendMarketingEmail({
     template: "marketing_abandoned_cart",
     recipientEmail: cart.customerEmail,
@@ -14332,7 +15183,7 @@ async function dispatchEmailCampaign(input) {
   const eligible = store2.subscribers.filter(
     (s) => s.status === "subscribed" && (input.targetMarket === "ALL" || s.marketCode === input.targetMarket || s.marketCode === "ALL")
   );
-  const campaignId = `em_${crypto9.randomBytes(5).toString("hex")}`;
+  const campaignId = `em_${crypto11.randomBytes(5).toString("hex")}`;
   const baseUrl = getAppBaseUrl();
   let sentCount = 0;
   let failedCount = 0;
@@ -14567,7 +15418,7 @@ ${urlsXml}
 }
 
 // server/automation.ts
-import crypto10 from "node:crypto";
+import crypto12 from "node:crypto";
 import fs11 from "node:fs";
 import os10 from "node:os";
 import path11 from "node:path";
@@ -14891,6 +15742,10 @@ function saveStore6() {
       scheduleDurableStoreSave("automation_store", store3);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[automation] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
+      return;
+    }
     fs11.writeFileSync(STORE_FILE6, JSON.stringify(store3, null, 2), { mode: 384 });
   } catch {
   }
@@ -15130,11 +15985,11 @@ async function executeWorkflow(params) {
       error: "This workflow performs sensitive operations and requires explicit Super Admin approval."
     };
   }
-  const idemKey = (params.idempotencyKey || "").trim().slice(0, 96) || (params.trigger === "scheduled" ? `sched:${wf.id}:${(/* @__PURE__ */ new Date()).toISOString().slice(0, 13)}` : `man:${wf.id}:${crypto10.randomBytes(6).toString("hex")}`);
+  const idemKey = (params.idempotencyKey || "").trim().slice(0, 96) || (params.trigger === "scheduled" ? `sched:${wf.id}:${(/* @__PURE__ */ new Date()).toISOString().slice(0, 13)}` : `man:${wf.id}:${crypto12.randomBytes(6).toString("hex")}`);
   const prevIso = store3.recentIdempotencyKeys[idemKey];
   if (prevIso && Date.now() - Date.parse(prevIso) < IDEMPOTENCY_WINDOW_MS) {
     const dupLog = {
-      executionId: `exec_${crypto10.randomBytes(6).toString("hex")}`,
+      executionId: `exec_${crypto12.randomBytes(6).toString("hex")}`,
       workflowId: wf.id,
       workflowName: wf.name,
       domain: wf.domain,
@@ -15159,7 +16014,7 @@ async function executeWorkflow(params) {
       error: `Workflow "${wf.name}" is already executing. Duplicate concurrent run prevented.`
     };
   }
-  const executionId = `exec_${crypto10.randomBytes(6).toString("hex")}`;
+  const executionId = `exec_${crypto12.randomBytes(6).toString("hex")}`;
   const startedMs = Date.now();
   const startedAt = new Date(startedMs).toISOString();
   const attempt = params.attempt || 1;
@@ -15230,7 +16085,7 @@ async function executeWorkflow(params) {
     };
     store3.executions.unshift(log);
     store3.failureQueue.unshift({
-      id: `fail_${crypto10.randomBytes(5).toString("hex")}`,
+      id: `fail_${crypto12.randomBytes(5).toString("hex")}`,
       executionId,
       workflowId: wf.id,
       workflowName: wf.name,
@@ -15319,7 +16174,7 @@ function updateWorkflowConfig(workflowId, patch) {
 }
 function createApprovalRequest(params) {
   const item = {
-    id: `apr_${crypto10.randomBytes(5).toString("hex")}`,
+    id: `apr_${crypto12.randomBytes(5).toString("hex")}`,
     actionCategory: params.actionCategory,
     title: params.title.trim().slice(0, 120),
     reason: params.reason.trim().slice(0, 400),
@@ -15489,7 +16344,7 @@ function startAutomationScheduler() {
 }
 
 // server/experience.ts
-import crypto11 from "node:crypto";
+import crypto13 from "node:crypto";
 import fs12 from "node:fs";
 import os11 from "node:os";
 import path12 from "node:path";
@@ -15547,6 +16402,10 @@ function saveStore7() {
       scheduleDurableStoreSave("experience_store", store4);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[experience] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
+      return;
+    }
     fs12.writeFileSync(STORE_FILE7, JSON.stringify(store4, null, 2), { mode: 384 });
   } catch {
   }
@@ -15585,7 +16444,7 @@ function syncCustomerLoyaltyFromVerifiedPayments(userId, email) {
     if (earnPts <= 0) continue;
     store4.creditedTxRefs[tx.txRef] = userId;
     store4.loyaltyTransactions.unshift({
-      id: `loy_${crypto11.randomBytes(6).toString("hex")}`,
+      id: `loy_${crypto13.randomBytes(6).toString("hex")}`,
       userId,
       type: "earn",
       points: earnPts,
@@ -15690,7 +16549,7 @@ function redeemCustomerLoyaltyPoints(params) {
     };
   }
   const discountUsd = Number((pts / LOYALTY_RULES.pointsPerDollarDiscount).toFixed(2));
-  const code = `OGSLOY-${crypto11.randomBytes(3).toString("hex").toUpperCase()}`;
+  const code = `OGSLOY-${crypto13.randomBytes(3).toString("hex").toUpperCase()}`;
   const now = /* @__PURE__ */ new Date();
   const expiresAt = new Date(now);
   expiresAt.setDate(expiresAt.getDate() + 30);
@@ -15705,7 +16564,7 @@ function redeemCustomerLoyaltyPoints(params) {
   };
   store4.rewardCodes.unshift(reward);
   store4.loyaltyTransactions.unshift({
-    id: `loy_${crypto11.randomBytes(6).toString("hex")}`,
+    id: `loy_${crypto13.randomBytes(6).toString("hex")}`,
     userId: params.userId,
     type: "redeem",
     points: -pts,
@@ -15834,7 +16693,7 @@ function submitProductQuestion(params) {
   }
   const safeName = (params.askerName || "Verified Customer").trim().split(/\s+/)[0].slice(0, 32);
   const record = {
-    id: `pq_${crypto11.randomBytes(5).toString("hex")}`,
+    id: `pq_${crypto13.randomBytes(5).toString("hex")}`,
     productId: cleanProductId,
     askerUid: params.askerUid,
     askerName: safeName,
@@ -15862,7 +16721,7 @@ function answerProductQuestion(params) {
 }
 
 // server/international.ts
-import crypto12 from "node:crypto";
+import crypto14 from "node:crypto";
 import fs13 from "node:fs";
 import os12 from "node:os";
 import path13 from "node:path";
@@ -16132,6 +16991,10 @@ function saveStore8() {
       scheduleDurableStoreSave("international_store", store5);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[international] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
+      return;
+    }
     fs13.writeFileSync(STORE_FILE8, JSON.stringify(store5, null, 2), { mode: 384 });
   } catch {
   }
@@ -16145,7 +17008,7 @@ function normalizeMarketCode(raw) {
 }
 function recordFxAudit(snap, actor, note) {
   const entry = {
-    id: `fx_${crypto12.randomBytes(5).toString("hex")}`,
+    id: `fx_${crypto14.randomBytes(5).toString("hex")}`,
     source: snap.verifiedLive ? "open_er_api_live" : "static_reference_sandbox",
     sourceLabel: snap.sourceLabel,
     verifiedLive: snap.verifiedLive,
@@ -16181,7 +17044,7 @@ async function getActiveFxInfo(forceRefresh = false, actor = "system") {
     };
     if (forceRefresh) {
       store5.fxAuditHistory.unshift({
-        id: `fx_${crypto12.randomBytes(5).toString("hex")}`,
+        id: `fx_${crypto14.randomBytes(5).toString("hex")}`,
         source: "manual_verified_override",
         sourceLabel: info.sourceLabel,
         verifiedLive: false,
@@ -16809,7 +17672,7 @@ async function getAdminInternationalOverview() {
 }
 
 // server/governance.ts
-import crypto13 from "node:crypto";
+import crypto15 from "node:crypto";
 import fs14 from "node:fs";
 import os13 from "node:os";
 import path14 from "node:path";
@@ -16833,7 +17696,7 @@ function computeAuditHash(entry) {
     detail: entry.detail,
     prevHash: entry.prevHash
   });
-  return crypto13.createHash("sha256").update(payload).digest("hex");
+  return crypto15.createHash("sha256").update(payload).digest("hex");
 }
 function makeDefaultPolicies() {
   const now = (/* @__PURE__ */ new Date()).toISOString();
@@ -16924,7 +17787,7 @@ function makeDefaultPolicies() {
 function defaultStore4() {
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const baseAudit = {
-    id: `gov_${crypto13.randomBytes(5).toString("hex")}`,
+    id: `gov_${crypto15.randomBytes(5).toString("hex")}`,
     seq: 1,
     timestamp: now,
     actor: "system-seed",
@@ -17093,6 +17956,10 @@ function saveStore9() {
       scheduleDurableStoreSave("governance_store", store6);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[governance] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
+      return;
+    }
     fs14.writeFileSync(STORE_FILE9, JSON.stringify(store6, null, 2), { mode: 384 });
   } catch {
   }
@@ -17100,7 +17967,7 @@ function saveStore9() {
 function appendGovernanceAudit(params) {
   const prev = store6.auditChain[store6.auditChain.length - 1];
   const base = {
-    id: `gov_${crypto13.randomBytes(5).toString("hex")}`,
+    id: `gov_${crypto15.randomBytes(5).toString("hex")}`,
     seq: prev ? prev.seq + 1 : 1,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     actor: String(params.actor || "system").slice(0, 120),
@@ -17238,7 +18105,7 @@ function recordCustomerPolicyAcceptance(params) {
   );
   if (existing) return { ok: true, acceptance: existing, duplicate: true };
   const acceptance = {
-    id: `acc_${crypto13.randomBytes(5).toString("hex")}`,
+    id: `acc_${crypto15.randomBytes(5).toString("hex")}`,
     userId: params.userId,
     userEmailMasked: maskEmail4(params.email),
     policySlug: slug,
@@ -17277,7 +18144,7 @@ function upsertComplianceRecord(input, adminEmail) {
     };
   }
   const now = (/* @__PURE__ */ new Date()).toISOString();
-  const id = input.id || `cmp_${crypto13.randomBytes(4).toString("hex")}`;
+  const id = input.id || `cmp_${crypto15.randomBytes(4).toString("hex")}`;
   const existingIdx = store6.complianceRecords.findIndex(
     (r) => r.id === input.id || r.entityType === input.entityType && r.entityId === cleanEntityId
   );
@@ -17317,7 +18184,7 @@ function submitPrivacyRequest(params) {
   }
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const rec = {
-    id: `prv_${crypto13.randomBytes(5).toString("hex")}`,
+    id: `prv_${crypto15.randomBytes(5).toString("hex")}`,
     userId: params.userId,
     userEmailMasked: maskEmail4(params.email),
     requestType: params.requestType,
@@ -17363,7 +18230,7 @@ function upsertBusinessDocument(input, adminEmail) {
   if (!title) return { ok: false, statusCode: 400, error: "Document title is required." };
   const existingIdx = input.id ? store6.businessDocuments.findIndex((d) => d.id === input.id) : -1;
   const rec = {
-    id: existingIdx >= 0 ? store6.businessDocuments[existingIdx].id : `doc_${crypto13.randomBytes(4).toString("hex")}`,
+    id: existingIdx >= 0 ? store6.businessDocuments[existingIdx].id : `doc_${crypto15.randomBytes(4).toString("hex")}`,
     category: input.category,
     title,
     referenceCode: String(input.referenceCode || "DOC-REF").trim().slice(0, 40),
@@ -17784,6 +18651,10 @@ function saveStore10() {
       scheduleDurableStoreSave("pricing", pricingStore);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[pricing] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
+      return;
+    }
     fs16.writeFileSync(PRICING_FILE, JSON.stringify(pricingStore, null, 2), { mode: 384 });
   } catch {
   }
@@ -18042,7 +18913,7 @@ async function computeAuthoritativeOrderPriceAsync(params) {
 }
 
 // server/fraudRisk.ts
-import crypto14 from "node:crypto";
+import crypto16 from "node:crypto";
 import fs17 from "node:fs";
 import os16 from "node:os";
 import path17 from "node:path";
@@ -18100,6 +18971,10 @@ function saveStore11() {
       scheduleDurableStoreSave("fraud_risk_store", store7);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[fraudRisk] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
+      return;
+    }
     fs17.writeFileSync(STORE_FILE10, JSON.stringify(store7, null, 2), { mode: 384 });
   } catch {
   }
@@ -18118,7 +18993,7 @@ function buildAssessment(subjectRef, reasons) {
   const recommendedAction = level === "critical" ? "Hold fulfilment pending manual Super Admin review. Consider step-up authentication if account takeover is suspected. Do NOT permanently suspend without admin approval." : level === "high" ? "Queue transaction/event for manual review and verify supporting evidence before releasing high-value fulfilment or refunds." : level === "medium" ? "Allow normal monitoring; request additional verification only if repeated anomalies occur." : "No intervention required. Continue standard server-side verification.";
   const automatedActionTaken = level === "critical" ? "manual_review_queued" : level === "high" ? "step_up_auth_recommended" : "none";
   store7.recentAssessments.unshift({
-    id: `ra_${crypto14.randomBytes(4).toString("hex")}`,
+    id: `ra_${crypto16.randomBytes(4).toString("hex")}`,
     subjectRef: String(subjectRef || "unknown").slice(0, 80),
     score,
     level,
@@ -18209,7 +19084,7 @@ function assessTransactionRisk(input) {
 function openRiskInvestigationCase(input, actorEmail) {
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const c = {
-    id: `frd_${crypto14.randomBytes(4).toString("hex")}`,
+    id: `frd_${crypto16.randomBytes(4).toString("hex")}`,
     category: input.category,
     riskLevel: input.riskLevel,
     riskScore: Math.max(0, Math.min(100, Number(input.riskScore) || 0)),
@@ -18240,7 +19115,7 @@ function updateRiskInvestigationCase(caseId, input, adminEmail) {
   if (input.status) c.status = input.status;
   if (input.note && input.note.trim()) {
     c.notes.push({
-      id: `note_${crypto14.randomBytes(3).toString("hex")}`,
+      id: `note_${crypto16.randomBytes(3).toString("hex")}`,
       author: adminEmail,
       note: input.note.trim().slice(0, 600),
       createdAt: now
@@ -18269,7 +19144,7 @@ function submitCustomerRiskAppeal(params) {
   }
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const appeal = {
-    id: `apl_${crypto14.randomBytes(4).toString("hex")}`,
+    id: `apl_${crypto16.randomBytes(4).toString("hex")}`,
     userId: params.userId,
     userEmailMasked: maskEmail5(params.email),
     referenceCode: String(params.referenceCode || "GENERAL").trim().slice(0, 60),
@@ -18377,7 +19252,7 @@ function getFraudRiskOverview() {
 }
 
 // server/commandCentre.ts
-import crypto15 from "node:crypto";
+import crypto17 from "node:crypto";
 import fs18 from "node:fs";
 import os17 from "node:os";
 import path18 from "node:path";
@@ -18446,6 +19321,10 @@ function saveStore12() {
     if (store8.emergency.history.length > 200) store8.emergency.history = store8.emergency.history.slice(0, 200);
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("command_centre_store", store8);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[commandCentre] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
     fs18.writeFileSync(STORE_FILE11, JSON.stringify(store8, null, 2), { mode: 384 });
@@ -18547,7 +19426,7 @@ function createOwnerApprovalRequest(input, requestedBy) {
     };
   }
   const req = {
-    id: `OAP-${crypto15.randomBytes(4).toString("hex").toUpperCase()}`,
+    id: `OAP-${crypto17.randomBytes(4).toString("hex").toUpperCase()}`,
     actionType,
     title,
     reason,
@@ -18713,7 +19592,7 @@ function updateEmergencyControl(input, adminEmail) {
   store8.emergency.updatedAt = now;
   store8.emergency.updatedBy = adminEmail;
   store8.emergency.history.unshift({
-    id: `EMC-${crypto15.randomBytes(4).toString("hex").toUpperCase()}`,
+    id: `EMC-${crypto17.randomBytes(4).toString("hex").toUpperCase()}`,
     timestamp: now,
     actor: adminEmail,
     control: input.control,
@@ -19273,7 +20152,7 @@ function markAllOwnerNotificationsRead(adminEmail) {
 }
 
 // server/supportCrm.ts
-import crypto16 from "node:crypto";
+import crypto18 from "node:crypto";
 import fs19 from "node:fs";
 import os18 from "node:os";
 import path19 from "node:path";
@@ -19443,6 +20322,10 @@ function saveStore13() {
       scheduleDurableStoreSave("support_crm_store", store9);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[supportCrm] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
+      return;
+    }
     fs19.writeFileSync(STORE_FILE12, JSON.stringify(store9, null, 2), { mode: 384 });
   } catch {
   }
@@ -19551,7 +20434,7 @@ function upsertKnowledgeBaseArticle(input, adminEmail) {
     article.updatedAt = now;
   } else {
     article = {
-      id: `kb-${crypto16.randomBytes(4).toString("hex")}`,
+      id: `kb-${crypto18.randomBytes(4).toString("hex")}`,
       category,
       title,
       question,
@@ -19659,7 +20542,7 @@ function createOrAppendOmnichannelThread(input) {
   const isNew = !thread;
   if (!thread) {
     thread = {
-      id: `THR-${crypto16.randomBytes(4).toString("hex").toUpperCase()}`,
+      id: `THR-${crypto18.randomBytes(4).toString("hex").toUpperCase()}`,
       channel: input.channel,
       ticketRef: input.ticketRef || `SUP-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 899)}`,
       userId: input.userId,
@@ -19686,7 +20569,7 @@ function createOrAppendOmnichannelThread(input) {
     store9.threads.unshift(thread);
   }
   thread.messages.push({
-    id: `MSG-${crypto16.randomBytes(4).toString("hex")}`,
+    id: `MSG-${crypto18.randomBytes(4).toString("hex")}`,
     senderRole: "customer",
     senderName: thread.customerName,
     body: cleanMsg.sanitized,
@@ -19705,7 +20588,7 @@ function createOrAppendOmnichannelThread(input) {
       ackLines.push(`Helpful approved guidance (${kbMatches[0].title}): ${kbMatches[0].answer}`);
     }
     thread.messages.push({
-      id: `ACK-${crypto16.randomBytes(4).toString("hex")}`,
+      id: `ACK-${crypto18.randomBytes(4).toString("hex")}`,
       senderRole: "ai_assistant",
       senderName: "OGS Support Automation",
       body: ackLines.join(" "),
@@ -19763,7 +20646,7 @@ async function adminReplyToThread(threadId, input, adminEmail) {
     }
   }
   const msg = {
-    id: `MSG-${crypto16.randomBytes(4).toString("hex")}`,
+    id: `MSG-${crypto18.randomBytes(4).toString("hex")}`,
     senderRole: "admin",
     senderName: "OGS Market Super Admin",
     body: text,
@@ -19864,7 +20747,7 @@ function verifyWhatsAppChallenge(params) {
   }
   const a = Buffer.from(params.token);
   const b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto16.timingSafeEqual(a, b)) {
+  if (a.length !== b.length || !crypto18.timingSafeEqual(a, b)) {
     return { ok: false, statusCode: 403, body: "Webhook verify token mismatch." };
   }
   return { ok: true, statusCode: 200, body: params.challenge };
@@ -19872,11 +20755,11 @@ function verifyWhatsAppChallenge(params) {
 function verifyHmacSha256Signature(rawBody, headerSig, secretEnvVal) {
   if (!isUsableSecret2(secretEnvVal) || !headerSig) return false;
   const provided = headerSig.replace(/^sha256=/i, "").trim();
-  const computed = crypto16.createHmac("sha256", secretEnvVal.trim()).update(rawBody).digest("hex");
+  const computed = crypto18.createHmac("sha256", secretEnvVal.trim()).update(rawBody).digest("hex");
   const a = Buffer.from(provided, "utf8");
   const b = Buffer.from(computed, "utf8");
   if (a.length !== b.length) return false;
-  return crypto16.timingSafeEqual(a, b);
+  return crypto18.timingSafeEqual(a, b);
 }
 function processInboundSupportWebhook(params) {
   const id = String(params.webhookId || "").trim();
@@ -20148,7 +21031,7 @@ ${JSON.stringify(kbMatches.map((k) => ({ title: k.title, answer: k.answer })))}`
 }
 
 // server/productIntelligence.ts
-import crypto17 from "node:crypto";
+import crypto19 from "node:crypto";
 import fs20 from "node:fs";
 import os19 from "node:os";
 import path20 from "node:path";
@@ -20242,6 +21125,10 @@ function saveStore14() {
       scheduleDurableStoreSave("product_intel_store", store10);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[productIntelligence] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
+      return;
+    }
     const tmp = `${STORE_FILE13}.${process.pid}.tmp`;
     fs20.writeFileSync(tmp, JSON.stringify(store10, null, 2), { mode: 384 });
     fs20.renameSync(tmp, STORE_FILE13);
@@ -20330,7 +21217,7 @@ function validateMediaAssetInput(input) {
   return {
     ok: true,
     asset: {
-      id: `img_${crypto17.randomBytes(4).toString("hex")}`,
+      id: `img_${crypto19.randomBytes(4).toString("hex")}`,
       url: rawUrl,
       altText: safeTrim(input.altText, 240),
       order: typeof input.order === "number" && Number.isFinite(input.order) ? Math.max(0, Math.floor(input.order)) : 0,
@@ -20656,7 +21543,7 @@ function createManagedProduct(input, actorEmail) {
   const requestedStatus = input.approvalStatus || "draft";
   const safeStatus = (input.source === "supplier_import" || input.source === "bulk_import") && requestedStatus === "approved_published" ? "pending_review" : requestedStatus;
   const now = (/* @__PURE__ */ new Date()).toISOString();
-  const id = `prd_${crypto17.randomBytes(5).toString("hex")}`;
+  const id = `prd_${crypto19.randomBytes(5).toString("hex")}`;
   const suggestion = suggestProductCategory({
     title,
     description: input.description,
@@ -20713,7 +21600,7 @@ function createManagedProduct(input, actorEmail) {
     pendingCategorySuggestion: !input.category ? suggestion : void 0,
     priceHistory: [
       {
-        id: `ph_${crypto17.randomBytes(4).toString("hex")}`,
+        id: `ph_${crypto19.randomBytes(4).toString("hex")}`,
         changedAt: now,
         actorEmail,
         previousPriceUsd: null,
@@ -20795,7 +21682,7 @@ function updateManagedProduct(productId, patch, actorEmail) {
     if (newStock !== prevStock) {
       product.stockCount = newStock;
       store10.stockChangeLog.unshift({
-        id: `stk_${crypto17.randomBytes(4).toString("hex")}`,
+        id: `stk_${crypto19.randomBytes(4).toString("hex")}`,
         productId,
         previousStock: prevStock,
         newStock,
@@ -20868,7 +21755,7 @@ function updateManagedProductPricing(productId, params, actorEmail) {
     product.regionalPriceOverrides = cleanOverrides;
   }
   const entry = {
-    id: `ph_${crypto17.randomBytes(4).toString("hex")}`,
+    id: `ph_${crypto19.randomBytes(4).toString("hex")}`,
     changedAt: (/* @__PURE__ */ new Date()).toISOString(),
     actorEmail,
     previousPriceUsd: product.priceUsd,
@@ -21205,7 +22092,7 @@ function stageProductImportBatch(params, actorEmail) {
     const catRaw = safeTrim(raw.category ?? raw.supplierCategory, 80);
     const suggested = !catRaw && normalizedTitle ? suggestProductCategory({ title: normalizedTitle, description: safeTrim(raw.description, 1e3), divisionHint: division }) : null;
     return {
-      tempId: `imp_${idx + 1}_${crypto17.randomBytes(3).toString("hex")}`,
+      tempId: `imp_${idx + 1}_${crypto19.randomBytes(3).toString("hex")}`,
       rawTitle,
       normalizedTitle,
       division,
@@ -21237,7 +22124,7 @@ function stageProductImportBatch(params, actorEmail) {
   const duplicateRows = previewItems.filter((i) => Boolean(i.duplicateMatchId)).length;
   const invalidRows = previewItems.filter((i) => !i.normalizedTitle || !i.priceValid || !i.imageValid).length;
   const batch = {
-    batchId: `batch_${crypto17.randomBytes(4).toString("hex")}`,
+    batchId: `batch_${crypto19.randomBytes(4).toString("hex")}`,
     createdAt: (/* @__PURE__ */ new Date()).toISOString(),
     createdBy: actorEmail,
     sourceType: params.sourceType,
@@ -21720,7 +22607,7 @@ function deleteTestOrDraftProduct(productId, actorEmail) {
 }
 
 // server/pushNotifications.ts
-import crypto18 from "node:crypto";
+import crypto20 from "node:crypto";
 import fs21 from "node:fs";
 import os20 from "node:os";
 import path21 from "node:path";
@@ -21743,15 +22630,15 @@ var ALLOWED_PUSH_HOST_PATTERNS = [
   "push.api.opera.com",
   "android.googleapis.com"
 ];
-var EPHEMERAL_DEV_PUSH_KEY = crypto18.randomBytes(32);
+var EPHEMERAL_DEV_PUSH_KEY = crypto20.randomBytes(32);
 function getEncKey() {
   const configured = (process.env.PUSH_SUB_ENC_KEY || process.env.ADMIN_SECURITY_SECRET || "").trim();
   if (configured.length >= 16 && !configured.startsWith("MY_")) {
-    return crypto18.createHash("sha256").update(`ogs-push:${configured}`).digest();
+    return crypto20.createHash("sha256").update(`ogs-push:${configured}`).digest();
   }
   const saJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
   if (saJson.length >= 32 && !saJson.startsWith("MY_")) {
-    return crypto18.createHash("sha256").update(`ogs-push-sa:${saJson}`).digest();
+    return crypto20.createHash("sha256").update(`ogs-push-sa:${saJson}`).digest();
   }
   if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
     throw new Error("PUSH_SUB_ENC_KEY or ADMIN_SECURITY_SECRET is required in production.");
@@ -21759,8 +22646,8 @@ function getEncKey() {
   return EPHEMERAL_DEV_PUSH_KEY;
 }
 function encryptEndpoint(endpoint) {
-  const iv = crypto18.randomBytes(12);
-  const cipher = crypto18.createCipheriv("aes-256-gcm", getEncKey(), iv);
+  const iv = crypto20.randomBytes(12);
+  const cipher = crypto20.createCipheriv("aes-256-gcm", getEncKey(), iv);
   const ct = Buffer.concat([cipher.update(endpoint, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `${iv.toString("hex")}:${tag.toString("hex")}:${ct.toString("hex")}`;
@@ -21795,6 +22682,10 @@ function saveStore15() {
   try {
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("push_notifications_store", store11);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[pushNotifications] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
     const tmp = `${STORE_FILE14}.${process.pid}.tmp`;
@@ -21863,7 +22754,7 @@ function upsertUserPushSubscription(params) {
   if (p256dh.length < 20 || auth.length < 8) {
     return { ok: false, statusCode: 400, error: "Valid Web Push encryption keys (p256dh and auth) are required." };
   }
-  const endpointHash = crypto18.createHash("sha256").update(ep.url.href).digest("hex");
+  const endpointHash = crypto20.createHash("sha256").update(ep.url.href).digest("hex");
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const prefs = sanitizePrefs(params.preferences);
   const existing = store11.subscriptions.find((s) => s.endpointHash === endpointHash);
@@ -21886,7 +22777,7 @@ function upsertUserPushSubscription(params) {
     };
   }
   const created = {
-    id: `psub_${crypto18.randomBytes(5).toString("hex")}`,
+    id: `psub_${crypto20.randomBytes(5).toString("hex")}`,
     userId: params.userId,
     endpointHash,
     endpointOrigin: ep.url.origin,
@@ -22018,6 +22909,10 @@ function saveState() {
   try {
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("launch_readiness_store", launchState);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[launchReadiness] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
     fs22.writeFileSync(STORE_FILE15, JSON.stringify(launchState, null, 2), { mode: 384 });
@@ -22287,7 +23182,7 @@ function getProductionReadinessOverview() {
 }
 
 // server/betaLaunch.ts
-import crypto19 from "node:crypto";
+import crypto21 from "node:crypto";
 import fs23 from "node:fs";
 import os22 from "node:os";
 import path23 from "node:path";
@@ -22340,6 +23235,10 @@ function saveStore16() {
     if (store12.communications.length > 200) store12.communications = store12.communications.slice(0, 200);
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("beta_launch_store", store12);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[betaLaunch] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
     fs23.writeFileSync(STORE_FILE16, JSON.stringify(store12, null, 2), { mode: 384 });
@@ -22493,7 +23392,7 @@ function saveCustomerOnboarding(params) {
     };
     store12.members.unshift(member);
     store12.communications.unshift({
-      id: `comm_${crypto19.randomBytes(4).toString("hex")}`,
+      id: `comm_${crypto21.randomBytes(4).toString("hex")}`,
       timestamp: now,
       type: "welcome",
       recipientCount: 1,
@@ -22578,7 +23477,7 @@ function submitBetaFeedback(params) {
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const priority = category === "checkout_problem" || category === "digital_delivery" ? "high" : category === "bug" ? "medium" : "low";
   const item = {
-    id: `fb_${crypto19.randomBytes(5).toString("hex")}`,
+    id: `fb_${crypto21.randomBytes(5).toString("hex")}`,
     userId: params.userId,
     customerEmail: cleanStr(params.customerEmail, 160).toLowerCase(),
     customerName: cleanStr(params.customerName, 120) || "Beta Customer",
@@ -22627,7 +23526,7 @@ function updateBetaFeedbackByAdmin(id, patch, adminEmail) {
     item.repliedBy = adminEmail;
     item.repliedAt = now;
     store12.communications.unshift({
-      id: `comm_${crypto19.randomBytes(4).toString("hex")}`,
+      id: `comm_${crypto21.randomBytes(4).toString("hex")}`,
       timestamp: now,
       type: "feedback_reply",
       recipientCount: 1,
@@ -22722,7 +23621,7 @@ function decideBetaMember(userId, decision, note, adminEmail) {
   const approvedEmails = store12.members.filter((m) => m.status === "approved").map((m) => m.email);
   updateLaunchControl({ betaAllowlistEmails: approvedEmails }, adminEmail);
   store12.communications.unshift({
-    id: `comm_${crypto19.randomBytes(4).toString("hex")}`,
+    id: `comm_${crypto21.randomBytes(4).toString("hex")}`,
     timestamp: now,
     type: "beta_decision",
     recipientCount: 1,
@@ -22762,7 +23661,7 @@ function createBetaIncident(input, adminEmail) {
     featureDisabled = true;
   }
   const incident = {
-    id: `inc_${crypto19.randomBytes(4).toString("hex")}`,
+    id: `inc_${crypto21.randomBytes(4).toString("hex")}`,
     title,
     severity,
     affectedFeature: input.affectedFeature || "other",
@@ -22828,7 +23727,7 @@ function recordBetaAnnouncement(params, adminEmail) {
   );
   const emailStatus = getEmailServiceStatus();
   const entry = {
-    id: `comm_${crypto19.randomBytes(4).toString("hex")}`,
+    id: `comm_${crypto21.randomBytes(4).toString("hex")}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     type: params.type,
     recipientCount: eligible.length,
@@ -22940,6 +23839,462 @@ function buildBetaReportCsv() {
     ["Open Incidents", String(ov.metrics.openIncidents)]
   ];
   return ["Metric,Value", ...rows.map(([k, v]) => `${csvCell2(k)},${csvCell2(v)}`)].join("\n");
+}
+
+// server/reviewsAndRefunds.ts
+import crypto22 from "node:crypto";
+var ALLOWED_REFUND_TRANSITIONS = {
+  pending: /* @__PURE__ */ new Set(["approved", "rejected"]),
+  approved: /* @__PURE__ */ new Set(["processed", "failed", "rejected"]),
+  failed: /* @__PURE__ */ new Set(["approved", "processed", "rejected"]),
+  processed: /* @__PURE__ */ new Set(),
+  // Terminal
+  rejected: /* @__PURE__ */ new Set()
+  // Terminal
+};
+function makeReviewIdempotencyDocId(userId, productId) {
+  const hash = crypto22.createHash("sha256").update(`${userId.trim().toLowerCase()}::${productId.trim().toLowerCase()}`).digest("hex").slice(0, 32);
+  return `revk_${hash}`;
+}
+function makeActiveRefundLockDocId(orderRef) {
+  const hash = crypto22.createHash("sha256").update(`refund-order::${orderRef.trim().toLowerCase()}`).digest("hex").slice(0, 32);
+  return `rfk_${hash}`;
+}
+async function submitAuthoritativeReview(params) {
+  const cleanProductId = params.productId.trim().slice(0, 120);
+  const cleanTitle = params.title.trim().slice(0, 120);
+  const cleanComment = params.comment.trim().slice(0, 1e3);
+  const cleanRating = Math.min(5, Math.max(1, Math.round(Number(params.rating))));
+  if (!cleanProductId || !cleanTitle || !cleanComment || !Number.isFinite(cleanRating)) {
+    return {
+      ok: false,
+      statusCode: 400,
+      code: "INVALID_REVIEW",
+      error: "Product ID, rating (1-5), title, and comment are required."
+    };
+  }
+  let verifiedPurchase = false;
+  if (params.checkServerPurchaseEligibility) {
+    verifiedPurchase = await params.checkServerPurchaseEligibility({
+      userId: params.userId,
+      userEmail: params.userEmail,
+      productId: cleanProductId,
+      productTitle: params.productTitle,
+      orderRef: params.orderRef
+    });
+  }
+  const db = getActiveCoordinatorDb();
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const lockId = makeReviewIdempotencyDocId(params.userId, cleanProductId);
+  const reviewId = `rev-${lockId.slice(5, 21)}`;
+  const reviewDoc = {
+    id: reviewId,
+    productId: cleanProductId,
+    userId: params.userId,
+    authorName: (params.authorName || "OGS Customer").trim().slice(0, 100),
+    rating: cleanRating,
+    title: cleanTitle,
+    comment: cleanComment,
+    verifiedPurchase,
+    status: "published",
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+  if (!db) {
+    return {
+      ok: false,
+      statusCode: 503,
+      code: "DATABASE_UNAVAILABLE",
+      error: "Durable review store is unavailable; please try again shortly."
+    };
+  }
+  const lockRef = db.collection(SERVER_COLLECTIONS.reviewIdempotency).doc(lockId);
+  const reviewRef = db.collection(SERVER_COLLECTIONS.reviews).doc(reviewId);
+  const txRes = await runAtomicTransactionWithRetry(db, async (tx) => {
+    const existingLock = await tx.get(lockRef);
+    if (existingLock.exists) {
+      return { duplicate: true };
+    }
+    tx.create(lockRef, {
+      userId: params.userId,
+      productId: cleanProductId,
+      reviewId,
+      createdAt: nowIso
+    });
+    tx.create(reviewRef, sanitizeForFirestore(reviewDoc));
+    return { duplicate: false };
+  });
+  if (!txRes.ok) {
+    if (txRes.error.toLowerCase().includes("already exists") || txRes.error.toLowerCase().includes("already_exists")) {
+      return {
+        ok: false,
+        statusCode: 409,
+        code: "DUPLICATE_REVIEW",
+        error: "You have already submitted a review for this product."
+      };
+    }
+    return {
+      ok: false,
+      statusCode: 503,
+      code: "REVIEW_TX_FAILED",
+      error: `Failed to save review: ${txRes.error}`
+    };
+  }
+  if (txRes.value.duplicate) {
+    return {
+      ok: false,
+      statusCode: 409,
+      code: "DUPLICATE_REVIEW",
+      error: "You have already submitted a review for this product."
+    };
+  }
+  return { ok: true, review: reviewDoc };
+}
+async function createAuthoritativeRefundRequest(params) {
+  const cleanOrderRef = params.orderRef.trim().slice(0, 80);
+  const cleanReason = params.reason.trim().slice(0, 300);
+  const cleanItemTitle = params.itemTitle.trim().slice(0, 140) || "Order item";
+  const cleanMarket = params.market.trim().slice(0, 12) || "NGN";
+  const requestedAmount = Number(Number(params.amountUsd).toFixed(2));
+  if (!cleanOrderRef || !cleanReason) {
+    return { ok: false, statusCode: 400, code: "INVALID_REFUND", error: "Order reference and refund reason are required." };
+  }
+  if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) {
+    return { ok: false, statusCode: 400, code: "AMOUNT_INVALID", error: "Refund amount must be a positive number." };
+  }
+  const db = getActiveCoordinatorDb();
+  if (!db) {
+    return {
+      ok: false,
+      statusCode: 503,
+      code: "DATABASE_UNAVAILABLE",
+      error: "Durable refund store is unavailable; please try again shortly."
+    };
+  }
+  const orderDocRef = db.collection(SERVER_COLLECTIONS.orders).doc(toSafeFirestoreDocId(cleanOrderRef));
+  const orderSnap = await orderDocRef.get();
+  const orderData = orderSnap.exists ? orderSnap.data() : params.fallbackOrderLookup?.(cleanOrderRef) || null;
+  if (!orderData) {
+    return { ok: false, statusCode: 404, code: "ORDER_NOT_FOUND", error: "Order not found." };
+  }
+  const normEmail = params.userEmail.trim().toLowerCase();
+  const ownsByUid = Boolean(orderData.userId && orderData.userId !== "guest" && orderData.userId === params.userId);
+  const ownsByEmail = Boolean(normEmail && orderData.customerEmail && orderData.customerEmail.toLowerCase() === normEmail);
+  if (!ownsByUid && !ownsByEmail) {
+    return {
+      ok: false,
+      statusCode: 403,
+      code: "FORBIDDEN",
+      error: "Forbidden: You cannot request a refund for another customer's order."
+    };
+  }
+  const maxOrderUsd = Number(orderData.totalUsd || 0);
+  if (maxOrderUsd > 0 && requestedAmount > maxOrderUsd + 0.01) {
+    return {
+      ok: false,
+      statusCode: 400,
+      code: "AMOUNT_EXCEEDS_ORDER",
+      error: `Requested refund ($${requestedAmount.toFixed(2)}) exceeds the verified order total ($${maxOrderUsd.toFixed(2)}).`
+    };
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const refundRef = `RF-${crypto22.randomBytes(4).toString("hex").toUpperCase()}`;
+  const lockId = makeActiveRefundLockDocId(cleanOrderRef);
+  const lockRef = db.collection(SERVER_COLLECTIONS.reviewIdempotency).doc(lockId);
+  const refundDocRef = db.collection(SERVER_COLLECTIONS.refunds).doc(refundRef);
+  const record = {
+    id: refundRef,
+    refundRef,
+    orderRef: cleanOrderRef,
+    userId: params.userId,
+    customerEmail: normEmail,
+    customerName: (params.customerName || "OGS Customer").trim().slice(0, 120),
+    itemTitle: cleanItemTitle,
+    market: cleanMarket,
+    reason: cleanReason,
+    amountUsd: requestedAmount,
+    status: "pending",
+    auditTrail: [
+      {
+        at: nowIso,
+        actor: normEmail || params.userId,
+        from: "none",
+        to: "pending",
+        note: `Customer refund request submitted ($${requestedAmount.toFixed(2)}).`
+      }
+    ],
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+  const txRes = await runAtomicTransactionWithRetry(db, async (tx) => {
+    const lockSnap = await tx.get(lockRef);
+    if (lockSnap.exists) {
+      const existingLock = lockSnap.data();
+      if (existingLock.status === "pending" || existingLock.status === "approved" || existingLock.status === "processed") {
+        return { conflict: true, existingRefundRef: existingLock.refundRef || "", existingStatus: existingLock.status };
+      }
+    }
+    tx.set(lockRef, {
+      orderRef: cleanOrderRef,
+      refundRef,
+      status: "pending",
+      updatedAt: nowIso
+    });
+    tx.create(refundDocRef, sanitizeForFirestore(record));
+    return { conflict: false };
+  });
+  if (!txRes.ok) {
+    return { ok: false, statusCode: 503, code: "REFUND_TX_FAILED", error: `Failed to submit refund request: ${txRes.error}` };
+  }
+  if (txRes.value.conflict) {
+    return {
+      ok: false,
+      statusCode: 409,
+      code: "REFUND_ALREADY_EXISTS",
+      error: `An active or completed refund (${txRes.value.existingRefundRef || txRes.value.existingStatus}) already exists for order ${cleanOrderRef}.`
+    };
+  }
+  return { ok: true, refund: record };
+}
+async function transitionRefundStatusAtomic(params) {
+  const cleanRef = params.refundRef.trim();
+  const cleanNote = (params.note || "").trim().slice(0, 300) || `Transitioned to ${params.targetStatus} by Super Admin.`;
+  const db = getActiveCoordinatorDb();
+  if (!db) {
+    return { ok: false, statusCode: 503, code: "DATABASE_UNAVAILABLE", error: "Durable refund store is unavailable." };
+  }
+  const refundDocRef = db.collection(SERVER_COLLECTIONS.refunds).doc(toSafeFirestoreDocId(cleanRef));
+  const txRes = await runAtomicTransactionWithRetry(db, async (tx) => {
+    const snap = await tx.get(refundDocRef);
+    if (!snap.exists) {
+      return { ok: false, statusCode: 404, code: "REFUND_NOT_FOUND", error: `Refund ${cleanRef} not found.` };
+    }
+    const existing = snap.data();
+    const currentStatus = existing.status || "pending";
+    const allowed = ALLOWED_REFUND_TRANSITIONS[currentStatus];
+    if (!allowed || !allowed.has(params.targetStatus)) {
+      return {
+        ok: false,
+        statusCode: 409,
+        code: "INVALID_REFUND_TRANSITION",
+        error: `Cannot transition refund ${cleanRef} from '${currentStatus}' to '${params.targetStatus}'.`
+      };
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const trail = Array.isArray(existing.auditTrail) ? [...existing.auditTrail] : [];
+    trail.push({
+      at: nowIso,
+      actor: params.adminEmail,
+      from: currentStatus,
+      to: params.targetStatus,
+      note: cleanNote
+    });
+    const updated = {
+      ...existing,
+      status: params.targetStatus,
+      decidedBy: params.adminEmail,
+      decidedAt: nowIso,
+      decisionNote: cleanNote,
+      auditTrail: trail.slice(-50),
+      updatedAt: nowIso
+    };
+    tx.set(refundDocRef, sanitizeForFirestore(updated), { merge: true });
+    const lockRef = db.collection(SERVER_COLLECTIONS.reviewIdempotency).doc(makeActiveRefundLockDocId(String(existing.orderRef || "")));
+    tx.set(lockRef, {
+      orderRef: existing.orderRef,
+      refundRef: cleanRef,
+      status: params.targetStatus,
+      updatedAt: nowIso
+    });
+    return { ok: true, refund: updated };
+  });
+  if (!txRes.ok) {
+    return { ok: false, statusCode: 503, code: "REFUND_TX_FAILED", error: `Refund transition failed: ${txRes.error}` };
+  }
+  return txRes.value;
+}
+
+// server/cronScheduler.ts
+import crypto23 from "node:crypto";
+var DEFAULT_LEASE_MS = 5 * 60 * 1e3;
+function verifyCronSecretHeader(providedHeader) {
+  const configured = (process.env.CRON_SECRET || "").trim();
+  if (!configured || configured.length < 16 || configured.startsWith("MY_")) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: "CRON_SECRET is not configured on the server; scheduled endpoint fails closed."
+    };
+  }
+  const raw = (providedHeader || "").trim();
+  const token = raw.toLowerCase().startsWith("bearer ") ? raw.slice(7).trim() : raw;
+  if (!token) {
+    return { ok: false, statusCode: 401, error: "Missing cron authorization token." };
+  }
+  const a = Buffer.from(token, "utf8");
+  const b = Buffer.from(configured, "utf8");
+  if (a.length !== b.length || !crypto23.timingSafeEqual(a, b)) {
+    return { ok: false, statusCode: 401, error: "Invalid cron authorization token." };
+  }
+  return { ok: true, statusCode: 200 };
+}
+function getWindowBucket(intervalMinutes = 15, nowMs = Date.now()) {
+  const bucketMs = Math.max(1, intervalMinutes) * 60 * 1e3;
+  return String(Math.floor(nowMs / bucketMs));
+}
+async function runScheduledJobWithLock(params) {
+  const nowMs = params.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const maxAttempts = Math.max(1, params.maxAttempts ?? 3);
+  const leaseMs = Math.max(1e4, params.leaseMs ?? DEFAULT_LEASE_MS);
+  const runDocId = toSafeFirestoreDocId(`cron_${params.jobName}_${params.windowBucket}`);
+  const db = getActiveCoordinatorDb();
+  if (!db) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: "durable_db_unavailable",
+      attempts: 0,
+      runDocId,
+      error: "Durable Firestore is unavailable; refusing uncoordinated scheduled job execution."
+    };
+  }
+  const ref = db.collection(SERVER_COLLECTIONS.scheduledJobRuns).doc(runDocId);
+  const claimRes = await runAtomicTransactionWithRetry(db, async (tx) => {
+    const snap = await tx.get(ref);
+    const data = snap.data() || {};
+    const prevAttempts = Number(data.attempts || 0);
+    if (snap.exists) {
+      if (data.status === "completed") {
+        return { claimed: false, reason: "already_completed", attempts: prevAttempts };
+      }
+      if (data.status === "failed_permanent" || prevAttempts >= maxAttempts) {
+        return { claimed: false, reason: "max_attempts_exhausted", attempts: prevAttempts };
+      }
+      if (data.status === "running" && Number(data.leaseExpiresAtMs || 0) > nowMs) {
+        return { claimed: false, reason: "lease_active", attempts: prevAttempts };
+      }
+    }
+    const nextAttempts = prevAttempts + 1;
+    tx.set(ref, sanitizeForFirestore({
+      runDocId,
+      jobName: params.jobName,
+      windowBucket: params.windowBucket,
+      status: "running",
+      attempts: nextAttempts,
+      maxAttempts,
+      leaseExpiresAtMs: nowMs + leaseMs,
+      startedAt: nowIso,
+      updatedAt: nowIso
+    }), { merge: true });
+    return { claimed: true, attempts: nextAttempts };
+  });
+  if (!claimRes.ok) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: "lock_tx_failed",
+      attempts: 0,
+      runDocId,
+      error: claimRes.error
+    };
+  }
+  if (!claimRes.value.claimed) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: claimRes.value.reason,
+      attempts: claimRes.value.attempts,
+      runDocId
+    };
+  }
+  try {
+    const result = await params.handler();
+    const doneIso = (/* @__PURE__ */ new Date()).toISOString();
+    await ref.set(
+      sanitizeForFirestore({
+        status: "completed",
+        completedAt: doneIso,
+        updatedAt: doneIso,
+        leaseExpiresAtMs: 0,
+        resultSummary: result
+      }),
+      { merge: true }
+    );
+    return { ok: true, skipped: false, attempts: claimRes.value.attempts, runDocId, result };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || "Job handler failed");
+    const isFinal = claimRes.value.attempts >= maxAttempts;
+    await ref.set(
+      sanitizeForFirestore({
+        status: isFinal ? "failed_permanent" : "failed_retryable",
+        lastError: msg.slice(0, 320),
+        leaseExpiresAtMs: 0,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      }),
+      { merge: true }
+    );
+    return {
+      ok: false,
+      skipped: false,
+      attempts: claimRes.value.attempts,
+      runDocId,
+      error: msg
+    };
+  }
+}
+async function processQueuedJobAtomically(params) {
+  const db = getActiveCoordinatorDb();
+  if (!db) return { ok: false, status: "skipped", attempts: 0, error: "Durable DB unavailable." };
+  const nowMs = params.nowMs ?? Date.now();
+  const ref = db.collection(SERVER_COLLECTIONS.jobQueue).doc(toSafeFirestoreDocId(params.jobId));
+  const claim = await runAtomicTransactionWithRetry(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return { claimed: false, status: "skipped", attempts: 0 };
+    const job = snap.data();
+    const leaseExpired = !job.leaseExpiresAt || Date.parse(job.leaseExpiresAt) <= nowMs;
+    if (job.status === "completed" || job.status === "failed_permanent") {
+      return { claimed: false, status: job.status, attempts: job.attempts };
+    }
+    if (job.status === "processing" && !leaseExpired) {
+      return { claimed: false, status: "skipped", attempts: job.attempts };
+    }
+    const nextAttempts = Number(job.attempts || 0) + 1;
+    const updated = {
+      ...job,
+      status: "processing",
+      attempts: nextAttempts,
+      leaseExpiresAt: new Date(nowMs + DEFAULT_LEASE_MS).toISOString(),
+      updatedAt: new Date(nowMs).toISOString()
+    };
+    tx.set(ref, sanitizeForFirestore(updated), { merge: true });
+    return { claimed: true, job: updated, attempts: nextAttempts };
+  });
+  if (!claim.ok) return { ok: false, status: "skipped", attempts: 0, error: claim.error };
+  if (!claim.value.claimed) {
+    return { ok: true, status: claim.value.status, attempts: claim.value.attempts };
+  }
+  try {
+    await params.handler(claim.value.job);
+    await ref.set(
+      { status: "completed", leaseExpiresAt: "", updatedAt: (/* @__PURE__ */ new Date()).toISOString() },
+      { merge: true }
+    );
+    return { ok: true, status: "completed", attempts: claim.value.attempts };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || "Queued job failed");
+    const finalStatus = claim.value.attempts >= claim.value.job.maxAttempts ? "failed_permanent" : "failed_retryable";
+    await ref.set(
+      {
+        status: finalStatus,
+        lastError: msg.slice(0, 320),
+        leaseExpiresAt: "",
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      },
+      { merge: true }
+    );
+    return { ok: false, status: finalStatus, attempts: claim.value.attempts, error: msg };
+  }
 }
 
 // server.ts
@@ -24023,46 +25378,56 @@ ${summaryContext || "None"}`,
       });
       return;
     }
-    let authoritativeAmount;
-    let authoritativeCurrency;
-    let authoritativeAutoConverted = false;
-    let validatedSubtotalUsd = Number(body.subtotalUsd || 0);
-    let validatedShippingUsd = Number(body.shippingUsd || 0);
-    let validatedDiscountUsd = Number(body.discountUsd || 0);
-    let validatedTaxUsd = Number(body.taxUsd || 0);
-    let validatedTotalUsd = Number(body.totalUsd || 0);
-    let validatedTitles = Array.isArray(body.itemTitles) && body.itemTitles.length > 0 ? body.itemTitles : ["OGS Market Order"];
-    let validatedDivisions = Array.isArray(body.divisions) && body.divisions.length > 0 ? body.divisions : ["physical"];
-    if (Array.isArray(body.cartItems) && body.cartItems.length > 0) {
-      const priced = await computeAuthoritativeOrderPriceAsync({
-        currency: selectedCurrency,
-        cartItems: body.cartItems,
-        shippingMethod: body.shippingMethod,
-        lookupFallbackProduct: lookupServerFallbackProduct
+    if (!Array.isArray(body.cartItems) || body.cartItems.length === 0) {
+      res.status(400).json({
+        code: "EMPTY_CART",
+        error: "Cart items are required for authoritative server-side price validation."
       });
-      if (!priced.ok) {
-        recordServerError("/api/payments/initialize", priced.statusCode, priced.error);
-        res.status(priced.statusCode).json({ code: priced.code, error: priced.error });
-        return;
-      }
-      if (typeof body.expectedTransactionAmount === "number" && Math.abs(body.expectedTransactionAmount - priced.total) > 0.02) {
-        res.status(400).json({
-          code: "PRICE_MANIPULATION_DETECTED",
-          error: `Submitted amount (${body.expectedTransactionAmount} ${selectedCurrency}) does not match configured server price (${priced.total} ${priced.currency}).`
-        });
-        return;
-      }
-      authoritativeAmount = priced.total;
-      authoritativeCurrency = priced.currency;
-      authoritativeAutoConverted = priced.autoConverted;
-      validatedSubtotalUsd = priced.subtotal;
-      validatedShippingUsd = priced.shippingFee;
-      validatedDiscountUsd = 0;
-      validatedTaxUsd = 0;
-      validatedTotalUsd = priced.total;
-      validatedTitles = priced.lines.map((l) => l.title);
-      validatedDivisions = Array.from(new Set(priced.lines.map((l) => l.division)));
+      return;
     }
+    const priced = await computeAuthoritativeOrderPriceAsync({
+      currency: selectedCurrency,
+      cartItems: body.cartItems,
+      shippingMethod: body.shippingMethod,
+      lookupFallbackProduct: lookupServerFallbackProduct
+    });
+    if (!priced.ok) {
+      recordServerError("/api/payments/initialize", priced.statusCode, priced.error);
+      res.status(priced.statusCode).json({ code: priced.code, error: priced.error });
+      return;
+    }
+    if (typeof body.expectedTransactionAmount === "number" && Math.abs(body.expectedTransactionAmount - priced.total) > 0.02) {
+      res.status(400).json({
+        code: "PRICE_MANIPULATION_DETECTED",
+        error: `Submitted amount (${body.expectedTransactionAmount} ${selectedCurrency}) does not match configured server price (${priced.total} ${priced.currency}).`
+      });
+      return;
+    }
+    const authoritativeAmount = priced.total;
+    const authoritativeCurrency = priced.currency;
+    const authoritativeAutoConverted = priced.autoConverted;
+    const validatedSubtotalUsd = priced.subtotal;
+    const validatedShippingUsd = priced.shippingFee;
+    const validatedDiscountUsd = 0;
+    const validatedTaxUsd = 0;
+    const validatedTotalUsd = priced.total;
+    const validatedTitles = priced.lines.map((l) => l.title);
+    const validatedDivisions = Array.from(new Set(priced.lines.map((l) => l.division)));
+    const activationEmailByProduct = /* @__PURE__ */ new Map();
+    if (Array.isArray(body.subscriptionItems)) {
+      for (const s of body.subscriptionItems) {
+        if (s && typeof s.productId === "string" && typeof s.activationEmail === "string" && s.activationEmail.includes("@")) {
+          activationEmailByProduct.set(s.productId.trim(), s.activationEmail.trim().slice(0, 160));
+        }
+      }
+    }
+    const validatedDigitalItems = priced.lines.filter((l) => l.division === "digital").map((l) => ({ productId: l.productId, title: l.title, qty: l.qty }));
+    const validatedSubscriptionItems = priced.lines.filter((l) => l.division === "subscription").map((l) => ({
+      productId: l.productId,
+      title: l.title,
+      qty: l.qty,
+      ...activationEmailByProduct.get(l.productId) ? { activationEmail: activationEmailByProduct.get(l.productId) } : {}
+    }));
     const result = await initializePaymentTransaction({
       idempotencyKey: body.idempotencyKey,
       orderRef: body.orderRef,
@@ -24082,8 +25447,8 @@ ${summaryContext || "None"}`,
       totalUsd: validatedTotalUsd,
       itemTitles: validatedTitles,
       divisions: validatedDivisions,
-      digitalItems: Array.isArray(body.digitalItems) ? body.digitalItems : void 0,
-      subscriptionItems: Array.isArray(body.subscriptionItems) ? body.subscriptionItems : void 0,
+      digitalItems: validatedDigitalItems.length > 0 ? validatedDigitalItems : void 0,
+      subscriptionItems: validatedSubscriptionItems.length > 0 ? validatedSubscriptionItems : void 0,
       shippingMethod: String(body.shippingMethod || "Standard Tracked International"),
       shippingAddressSummary: String(body.shippingAddressSummary || "Customer Address"),
       callbackUrl: body.callbackUrl,
@@ -24171,7 +25536,7 @@ ${summaryContext || "None"}`,
             countryCode: verification.transaction.countryCode,
             shippingMethod: verification.transaction.shippingMethod,
             shippingAddressSummary: verification.transaction.shippingAddressSummary,
-            items: Array.isArray(body.physicalItems) && body.physicalItems.length > 0 ? body.physicalItems : verification.transaction.itemTitles.map((t) => ({
+            items: verification.transaction.itemTitles.map((t) => ({
               productId: t.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
               title: t,
               qty: 1,
@@ -24195,7 +25560,7 @@ ${summaryContext || "None"}`,
           verifiedByServer: verification.transaction.verifiedByServer,
           paymentStatus: verification.transaction.status,
           itemTitles: verification.transaction.itemTitles,
-          digitalItems: Array.isArray(body.digitalItems) && body.digitalItems.length > 0 ? body.digitalItems : verification.transaction.digitalItems
+          digitalItems: verification.transaction.digitalItems
         });
       }
       if (verification.transaction.fulfilment.hasSubscription) {
@@ -24208,7 +25573,7 @@ ${summaryContext || "None"}`,
           verifiedByServer: verification.transaction.verifiedByServer,
           paymentStatus: verification.transaction.status,
           itemTitles: verification.transaction.itemTitles,
-          subscriptionItems: Array.isArray(body.subscriptionItems) && body.subscriptionItems.length > 0 ? body.subscriptionItems : verification.transaction.subscriptionItems
+          subscriptionItems: verification.transaction.subscriptionItems
         });
       }
     } else if (!verification.verified && verification.status !== "pending") {
@@ -24554,6 +25919,233 @@ ${summaryContext || "None"}`,
     syncOperationalNotifications(recentServerErrors);
     res.status(201).json(outcome);
   });
+  app2.post("/api/reviews", async (req, res) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const rl = checkRateLimit(`reviews:${ip}`, 10, 10 * 60 * 1e3);
+    if (!rl.allowed) {
+      res.status(429).json({ ok: false, error: "Too many review submissions. Please wait a few minutes." });
+      return;
+    }
+    const decoded = await resolveOptionalUser(req);
+    if (!decoded || !decoded.uid || !decoded.email_verified) {
+      res.status(401).json({ ok: false, error: "Verified account sign-in is required to submit a review." });
+      return;
+    }
+    const body = req.body || {};
+    const outcome = await submitAuthoritativeReview({
+      userId: decoded.uid,
+      userEmail: String(decoded.email || ""),
+      authorName: String(decoded.name || decoded.email?.split("@")[0] || "OGS Customer"),
+      productId: String(body.productId || ""),
+      productTitle: typeof body.productTitle === "string" ? body.productTitle : void 0,
+      rating: Number(body.rating),
+      title: String(body.title || ""),
+      comment: String(body.comment || ""),
+      orderRef: typeof body.orderRef === "string" ? body.orderRef : void 0,
+      checkServerPurchaseEligibility: async ({ userId, userEmail, productId, productTitle }) => {
+        const normEmail = userEmail.trim().toLowerCase();
+        const targetId = productId.trim().toLowerCase();
+        const targetTitle = (productTitle || "").trim().toLowerCase();
+        const paidTxs = listVerifiedPaidTransactions();
+        const matchedLedger = paidTxs.some((tx) => {
+          const ownsTx = tx.userId && tx.userId === userId || normEmail && tx.customerEmail && tx.customerEmail.toLowerCase() === normEmail;
+          if (!ownsTx) return false;
+          const digitalMatch = (tx.digitalItems || []).some(
+            (item) => String(item.productId || "").trim().toLowerCase() === targetId
+          );
+          const subMatch = (tx.subscriptionItems || []).some(
+            (item) => String(item.productId || "").trim().toLowerCase() === targetId
+          );
+          const titleMatch = Boolean(targetTitle) && (tx.itemTitles || []).some((t) => String(t || "").trim().toLowerCase() === targetTitle);
+          return digitalMatch || subMatch || titleMatch;
+        });
+        if (matchedLedger) return true;
+        const { db } = getDurableFirebaseResources();
+        if (db) {
+          try {
+            const snap = await db.collection(SERVER_COLLECTIONS.orders).where("userId", "==", userId).limit(40).get();
+            for (const docSnap of snap.docs) {
+              const ord = docSnap.data();
+              const paid = ord.paymentStatus === "paid" || ord.paymentStatus === "succeeded" || ord.paymentStatus === "completed";
+              if (!paid) continue;
+              if (Array.isArray(ord.items) && ord.items.some(
+                (it) => String(it.productId || it.id || "").trim().toLowerCase() === targetId || targetTitle && String(it.title || "").trim().toLowerCase() === targetTitle
+              )) {
+                return true;
+              }
+              if (targetTitle && Array.isArray(ord.itemTitles) && ord.itemTitles.some((t) => String(t || "").trim().toLowerCase() === targetTitle)) {
+                return true;
+              }
+            }
+          } catch {
+          }
+        }
+        return false;
+      }
+    });
+    if (!outcome.ok) {
+      res.status(outcome.statusCode).json({ ok: false, code: outcome.code, error: outcome.error });
+      return;
+    }
+    res.status(201).json(outcome);
+  });
+  app2.post("/api/refunds", async (req, res) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const rl = checkRateLimit(`refunds:${ip}`, 10, 10 * 60 * 1e3);
+    if (!rl.allowed) {
+      res.status(429).json({ ok: false, error: "Too many refund requests. Please wait a few minutes." });
+      return;
+    }
+    const decoded = await resolveOptionalUser(req);
+    if (!decoded || !decoded.uid || !decoded.email_verified) {
+      res.status(401).json({ ok: false, error: "Verified account sign-in is required to request a refund." });
+      return;
+    }
+    const body = req.body || {};
+    const outcome = await createAuthoritativeRefundRequest({
+      userId: decoded.uid,
+      userEmail: String(decoded.email || ""),
+      customerName: String(decoded.name || decoded.email?.split("@")[0] || "OGS Customer"),
+      orderRef: String(body.orderRef || ""),
+      itemTitle: String(body.itemTitle || "Order item"),
+      market: String(body.market || "NGN"),
+      reason: String(body.reason || ""),
+      amountUsd: Number(body.amountUsd),
+      fallbackOrderLookup: (ref) => {
+        const tx = getTransactionForFulfilmentCheck(ref);
+        if (!tx) return null;
+        return {
+          userId: tx.userId,
+          customerEmail: tx.customerEmail,
+          totalUsd: tx.totalUsd,
+          paymentStatus: tx.status
+        };
+      }
+    });
+    if (!outcome.ok) {
+      res.status(outcome.statusCode).json({ ok: false, code: outcome.code, error: outcome.error });
+      return;
+    }
+    await recordSecurityAuditAsync({
+      eventType: "refund_requested",
+      severity: "info",
+      actorEmail: String(decoded.email || decoded.uid),
+      req,
+      detail: `Customer submitted refund request ${outcome.refund.refundRef} for order ${outcome.refund.orderRef} ($${outcome.refund.amountUsd.toFixed(2)}).`
+    }).catch(() => {
+    });
+    res.status(201).json(outcome);
+  });
+  app2.post(
+    "/api/admin/refunds/:refundRef/transition",
+    requireStepUpAdmin,
+    async (req, res) => {
+      const refundRef = String(req.params.refundRef || "").trim();
+      const body = req.body || {};
+      const targetStatus = String(body.status || "").trim();
+      const allowedTargets = ["approved", "rejected", "processed", "failed"];
+      if (!allowedTargets.includes(targetStatus)) {
+        res.status(400).json({
+          ok: false,
+          code: "INVALID_STATUS",
+          error: "Status must be one of: approved, rejected, processed, failed."
+        });
+        return;
+      }
+      const adminEmail = req.decodedToken?.email || SUPER_ADMIN_EMAIL;
+      const outcome = await transitionRefundStatusAtomic({
+        refundRef,
+        targetStatus,
+        adminEmail,
+        note: typeof body.note === "string" ? body.note : void 0
+      });
+      if (!outcome.ok) {
+        res.status(outcome.statusCode).json({ ok: false, code: outcome.code, error: outcome.error });
+        return;
+      }
+      await recordSecurityAuditAsync({
+        eventType: "refund_status_transition",
+        severity: targetStatus === "processed" ? "warning" : "info",
+        actorEmail: adminEmail,
+        req,
+        detail: `Transitioned refund ${refundRef} to '${targetStatus}'.`
+      }).catch(() => {
+      });
+      res.json(outcome);
+    }
+  );
+  const handleCronRun = async (req, res) => {
+    const authHeader = (typeof req.headers.authorization === "string" ? req.headers.authorization : void 0) || (typeof req.headers["x-cron-secret"] === "string" ? req.headers["x-cron-secret"] : void 0);
+    const auth = verifyCronSecretHeader(authHeader);
+    if (!auth.ok) {
+      res.status(auth.statusCode).json({ ok: false, error: auth.error });
+      return;
+    }
+    const bucket15m = getWindowBucket(15);
+    const results = {};
+    results.subscription_renewals = await runScheduledJobWithLock({
+      jobName: "subscription_renewals",
+      windowBucket: bucket15m,
+      handler: async () => {
+        const resSub = await evaluateSubscriptionLifecycle({ actor: "cron-runner" });
+        return resSub;
+      }
+    });
+    results.abandoned_carts = await runScheduledJobWithLock({
+      jobName: "abandoned_carts",
+      windowBucket: bucket15m,
+      handler: async () => {
+        const overview = getAdminMarketingOverview();
+        const eligible = (overview.abandonedCarts || []).filter((c) => c.status !== "recovered" && c.hasEmail).slice(0, 10);
+        return { scanned: eligible.length, note: "Read-only scan; automatic outreach requires explicit campaign opt-in." };
+      }
+    });
+    results.automation_workflows = await runScheduledJobWithLock({
+      jobName: "automation_workflows",
+      windowBucket: bucket15m,
+      handler: async () => {
+        const resAuto = await runDueScheduledWorkflows();
+        return resAuto;
+      }
+    });
+    results.notification_email_queue = await runScheduledJobWithLock({
+      jobName: "notification_email_queue",
+      windowBucket: bucket15m,
+      handler: async () => {
+        const { db } = getDurableFirebaseResources();
+        if (!db) return { processed: 0, note: "Firestore unavailable" };
+        const pendingSnap = await db.collection(SERVER_COLLECTIONS.jobQueue).where("status", "in", ["pending", "failed_retryable"]).limit(15).get();
+        let processed = 0;
+        let failed = 0;
+        for (const docSnap of pendingSnap.docs) {
+          const outcome = await processQueuedJobAtomically({
+            jobId: docSnap.id,
+            handler: async (job) => {
+              if (job.jobType === "email" && typeof job.payload.recipientEmail === "string") {
+                await sendMarketingEmail({
+                  template: job.payload.template || "marketing_newsletter",
+                  recipientEmail: String(job.payload.recipientEmail),
+                  recipientName: typeof job.payload.recipientName === "string" ? job.payload.recipientName : void 0,
+                  subject: String(job.payload.subject || "OGS Market update"),
+                  heading: String(job.payload.heading || "OGS Market"),
+                  bodyText: String(job.payload.bodyText || ""),
+                  unsubscribeUrl: String(job.payload.unsubscribeUrl || "https://ogsmarket.example/unsubscribe")
+                });
+              } else {
+                return;
+              }
+            }
+          });
+          if (outcome.ok) processed += 1;
+          else failed += 1;
+        }
+        return { scanned: pendingSnap.size, processed, failed };
+      }
+    });
+    res.json({ ok: true, windowBucket: bucket15m, results });
+  };
+  app2.get("/api/cron/run", handleCronRun);
+  app2.post("/api/cron/run", handleCronRun);
   app2.post("/api/suppliers/webhook/:supplierId", async (req, res) => {
     const supplierId = String(req.params.supplierId || "").trim();
     if (!req.rawBody || req.rawBody.length === 0) {
@@ -25086,7 +26678,7 @@ ${summaryContext || "None"}`,
     res.json({
       items: getCustomerDigitalLibrary({
         userId: decoded.uid,
-        email: decoded.email || ""
+        email: decoded.email_verified ? decoded.email || "" : ""
       })
     });
   });
@@ -25101,7 +26693,7 @@ ${summaryContext || "None"}`,
     const outcome = createCustomerSignedDownloadLink({
       deliveryId: String(req.params.deliveryId || ""),
       requesterUid: decoded.uid,
-      requesterEmail: decoded.email || "",
+      requesterEmail: decoded.email_verified ? decoded.email || "" : "",
       isSuperAdmin,
       requestedVersion: typeof body.version === "string" ? body.version : void 0
     });
@@ -25117,7 +26709,7 @@ ${summaryContext || "None"}`,
       res.status(401).json({ code: "MISSING_TOKEN", error: "Signed download token is required." });
       return;
     }
-    const outcome = redeemSignedDownloadToken(token);
+    const outcome = await redeemSignedDownloadTokenAtomic(token);
     if (!outcome.ok) {
       res.status(outcome.statusCode).json({ code: outcome.code, error: outcome.error });
       return;
@@ -25132,7 +26724,7 @@ ${summaryContext || "None"}`,
       fs24.createReadStream(outcome.filePath).pipe(res);
       return;
     }
-    const storageBuffer = await fetchPrivateDigitalStorageBuffer(outcome.storagePath);
+    const storageBuffer = await fetchPrivateDigitalStorageBuffer(outcome.blobId || outcome.storagePath);
     if (!storageBuffer) {
       res.status(404).json({ code: "FILE_MISSING", error: "Digital product file could not be retrieved from private storage." });
       return;
@@ -25252,7 +26844,7 @@ ${summaryContext || "None"}`,
     res.json({
       subscriptions: getCustomerSubscriptions({
         userId: decoded.uid,
-        email: decoded.email || ""
+        email: decoded.email_verified ? decoded.email || "" : ""
       })
     });
   });
@@ -25269,7 +26861,7 @@ ${summaryContext || "None"}`,
       const outcome = updateCustomerRenewalAgreement({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
-        requesterEmail: decoded.email || "",
+        requesterEmail: decoded.email_verified ? decoded.email || "" : "",
         isSuperAdmin,
         agreed: Boolean(body.agreed),
         agreementDisclosureAccepted: Boolean(body.agreementDisclosureAccepted)
@@ -25302,7 +26894,7 @@ ${summaryContext || "None"}`,
       const outcome = await renewCustomerSubscription({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
-        requesterEmail: decoded.email || "",
+        requesterEmail: decoded.email_verified ? decoded.email || "" : "",
         isSuperAdmin,
         renewalTxRef
       });
@@ -25325,7 +26917,7 @@ ${summaryContext || "None"}`,
       const outcome = await refreshSubscriptionActivationStatus({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
-        requesterEmail: decoded.email || "",
+        requesterEmail: decoded.email_verified ? decoded.email || "" : "",
         isSuperAdmin
       });
       if (!outcome.ok) {
@@ -25353,7 +26945,7 @@ ${summaryContext || "None"}`,
       const outcome = await cancelCustomerSubscription({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
-        requesterEmail: decoded.email || "",
+        requesterEmail: decoded.email_verified ? decoded.email || "" : "",
         isSuperAdmin,
         reason: typeof body.reason === "string" ? body.reason : void 0
       });
@@ -28005,7 +29597,11 @@ ${JSON.stringify(telemetry, null, 2)}`,
       res.status(503).json({ error: "WhatsApp webhook secret is not configured on the server." });
       return;
     }
-    const rawBody = JSON.stringify(req.body || {});
+    if (!req.rawBody || req.rawBody.length === 0) {
+      res.status(400).json({ error: "Raw request body is required for webhook signature verification." });
+      return;
+    }
+    const rawBody = req.rawBody.toString("utf8");
     const sig = String(req.headers["x-hub-signature-256"] || "");
     if (!verifyHmacSha256Signature(rawBody, sig, secret)) {
       res.status(403).json({ error: "Invalid WhatsApp webhook signature." });
@@ -28030,7 +29626,11 @@ ${JSON.stringify(telemetry, null, 2)}`,
       res.status(503).json({ error: "Inbound support email webhook secret is not configured." });
       return;
     }
-    const rawBody = JSON.stringify(req.body || {});
+    if (!req.rawBody || req.rawBody.length === 0) {
+      res.status(400).json({ error: "Raw request body is required for webhook signature verification." });
+      return;
+    }
+    const rawBody = req.rawBody.toString("utf8");
     const sig = String(req.headers["x-support-email-signature"] || "");
     if (!verifyHmacSha256Signature(rawBody, sig, secret)) {
       res.status(403).json({ error: "Invalid support email webhook signature." });
@@ -28766,7 +30366,11 @@ async function startServer() {
   }
   registerSafeErrorHandler(serverApp);
   serverApp.listen(PORT, "0.0.0.0", () => {
-    startAutomationScheduler();
+    if (process.env.NODE_ENV !== "production" && !process.env.VERCEL) {
+      startAutomationScheduler();
+    } else {
+      console.log("[automation-scheduler] In-process setInterval disabled in production/serverless; use CRON_SECRET-authenticated /api/cron/run.");
+    }
     const durableStatus = getDurableBackendStatus();
     if (durableStatus.configured) {
       void verifyDurableDatabaseAvailable().then(async (ping) => {

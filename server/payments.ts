@@ -14,6 +14,11 @@ import {
   syncAuthoritativeOrderToFirestore,
   verifyDurableDatabaseAvailable,
 } from "./firebaseDurable.ts";
+import {
+  atomicTransitionPaymentSettlement,
+  claimOrderIdempotencyAtomically,
+  isEphemeralTmpAllowed,
+} from "./durableCoordinator.ts";
 
 export type CurrencyCode = "USD" | "NGN" | "GBP" | "CAD" | "GHS";
 export type PaymentProviderId = "flutterwave";
@@ -359,9 +364,13 @@ function saveLedger() {
       scheduleDurableStoreSave("payments_ledger", ledger);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[payments] Refusing ephemeral /tmp write in production because durable Firestore is unavailable.");
+      return;
+    }
     fs.writeFileSync(LEDGER_FILE, JSON.stringify(ledger, null, 2), { encoding: "utf8", mode: 0o600 });
   } catch {
-    // Best-effort tmp persistence only when FIREBASE_SERVICE_ACCOUNT_JSON is not yet configured
+    // Best-effort tmp persistence only in local non-production sandbox
   }
 }
 
@@ -1664,12 +1673,30 @@ export async function initializePaymentTransaction(input: {
   // Use real Flutterwave Test API ONLY if an explicit FLWSECK_TEST key is configured on the server
   const flwKey = (process.env.FLW_SECRET_KEY || "").trim();
   const safeRedirectUrl = (() => {
-    const raw = String(input.callbackUrl || process.env.CANONICAL_URL || process.env.APP_URL || "http://localhost:3000/#/checkout").trim();
+    const canonicalBase = (process.env.CANONICAL_URL || process.env.APP_URL || "").trim().replace(/\/+$/, "");
+    const fallbackUrl = canonicalBase ? `${canonicalBase}/#/checkout` : "http://localhost:3000/#/checkout";
+    const allowedHosts = new Set<string>();
+    if (canonicalBase) {
+      try {
+        allowedHosts.add(new URL(canonicalBase).host.toLowerCase());
+      } catch {
+        // Ignore malformed canonical URL env
+      }
+    }
+    if (process.env.NODE_ENV !== "production" && !process.env.VERCEL) {
+      allowedHosts.add("localhost:3000");
+      allowedHosts.add("127.0.0.1:3000");
+    }
+    const raw = String(input.callbackUrl || fallbackUrl).trim();
     try {
       const u = new URL(raw);
-      return u.protocol === "https:" || u.protocol === "http:" ? u.toString() : "http://localhost:3000/#/checkout";
+      const isHttp = u.protocol === "https:" || (u.protocol === "http:" && process.env.NODE_ENV !== "production" && !process.env.VERCEL);
+      if (isHttp && allowedHosts.has(u.host.toLowerCase())) {
+        return u.toString();
+      }
+      return fallbackUrl;
     } catch {
-      return "http://localhost:3000/#/checkout";
+      return fallbackUrl;
     }
   })();
 
@@ -1767,6 +1794,37 @@ export async function initializePaymentTransaction(input: {
     updatedAt: now,
     expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
   };
+
+  if (cleanIdem) {
+    const idemClaim = await claimOrderIdempotencyAtomically({
+      idempotencyKey: cleanIdem,
+      orderRef: record.orderRef,
+      txRef: record.txRef,
+      userId: record.userId,
+    });
+    if (idemClaim.mode === "duplicate") {
+      const matchedExisting =
+        ledger.transactions.find((t) => t.txRef === idemClaim.existingTxRef) ||
+        ledger.transactions.find((t) => t.orderRef === idemClaim.existingOrderRef);
+      if (matchedExisting) {
+        return { ok: true, duplicateIdempotent: true, transaction: matchedExisting };
+      }
+      return {
+        ok: false,
+        status: 409,
+        code: "IDEMPOTENCY_DUPLICATE",
+        error: `Checkout submission already initialized on another server instance (orderRef=${idemClaim.existingOrderRef}).`,
+      };
+    }
+    if (idemClaim.mode === "error") {
+      return {
+        ok: false,
+        status: 503,
+        code: "IDEMPOTENCY_STORE_ERROR",
+        error: `Could not verify durable checkout idempotency lock: ${idemClaim.error}`,
+      };
+    }
+  }
 
   ledger.transactions.unshift(record);
   persistTxDoc(record);
@@ -1998,13 +2056,72 @@ async function verifyWithFlutterwaveTransactionApi(
       return { apiReachable: true, confirmedPaid: false, fulfilmentTriggered: false, error: tx.failureReason };
     }
 
-    tx.status = "succeeded";
-    tx.verifiedByServer = true;
-    tx.verifiedVia = "flutterwave_verify_api";
-    if (json.data.id) tx.providerReference = String(json.data.id);
-    tx.verifiedAt = new Date().toISOString();
-    tx.failureReason = undefined;
-    tx.updatedAt = tx.verifiedAt;
+    const txSettledKey = `txref:flutterwave:${tx.txRef}:settled`;
+    const mappedPreview = mapPaymentToOrderStatus({ ...tx, status: "succeeded", verifiedByServer: true });
+    const atomicOutcome = await atomicTransitionPaymentSettlement({
+      txRef: tx.txRef,
+      orderRef: tx.orderRef,
+      providerId: "flutterwave",
+      eventId: actor,
+      verifiedVia: "flutterwave_verify_api",
+      providerReference: json.data.id ? String(json.data.id) : undefined,
+      txPatch: {
+        txRef: tx.txRef,
+        orderRef: tx.orderRef,
+        providerId: tx.providerId,
+        userId: tx.userId,
+      },
+      orderPatch: {
+        orderRef: tx.orderRef,
+        userId: tx.userId,
+        status: mappedPreview.status,
+        trackingStage: mappedPreview.trackingStage,
+        transactionRef: tx.txRef,
+        paymentProvider: tx.providerId,
+      },
+    });
+    if (atomicOutcome.mode === "error") {
+      return {
+        apiReachable: true,
+        confirmedPaid: false,
+        fulfilmentTriggered: false,
+        error: `Durable payment settlement transaction failed: ${atomicOutcome.error}`,
+      };
+    }
+
+    if (atomicOutcome.mode === "local_only") {
+      const durableTxClaim = await claimDurableWebhookEventKey({
+        dedupeKey: txSettledKey,
+        providerId: "flutterwave",
+        txRef: tx.txRef,
+        eventId: actor,
+        eventType: "verify_api_confirmed",
+      });
+      tx.status = "succeeded";
+      tx.verifiedByServer = true;
+      tx.verifiedVia = "flutterwave_verify_api";
+      if (json.data.id) tx.providerReference = String(json.data.id);
+      tx.verifiedAt = tx.verifiedAt || new Date().toISOString();
+      tx.failureReason = undefined;
+      tx.updatedAt = tx.verifiedAt;
+      if (durableTxClaim === false || ledger.processedEventKeys.includes(txSettledKey)) {
+        return { apiReachable: true, confirmedPaid: true, fulfilmentTriggered: false };
+      }
+      ledger.processedEventKeys.unshift(txSettledKey);
+    } else {
+      tx.status = "succeeded";
+      tx.verifiedByServer = true;
+      tx.verifiedVia = "flutterwave_verify_api";
+      if (json.data.id) tx.providerReference = String(json.data.id);
+      tx.verifiedAt = tx.verifiedAt || new Date().toISOString();
+      tx.failureReason = undefined;
+      tx.updatedAt = tx.verifiedAt;
+      if (!atomicOutcome.won || ledger.processedEventKeys.includes(txSettledKey)) {
+        return { apiReachable: true, confirmedPaid: true, fulfilmentTriggered: false };
+      }
+      ledger.processedEventKeys.unshift(txSettledKey);
+    }
+
     const fulfilmentTriggered = triggerFulfilmentOnce(tx);
     persistTxDoc(tx);
     syncOrderFromPaymentTx(tx);
@@ -2361,17 +2478,9 @@ export async function processWebhookEvent(params: {
       "processing",
       `Gateway reported ${eventType}; fulfilment remains locked until settled confirmation.`,
     );
-    } else if (isSuccessEvent) {
-    // Durable unique transaction-reference lock: prevents duplicate settlement even with a new eventId
+  } else if (isSuccessEvent) {
     const txSettledKey = `txref:${params.providerId}:${tx.txRef}:settled`;
-    const durableTxClaim = await claimDurableWebhookEventKey({
-      dedupeKey: txSettledKey,
-      providerId: params.providerId,
-      txRef: tx.txRef,
-      eventId,
-      eventType,
-    });
-    if (durableTxClaim === false || ledger.processedEventKeys.includes(txSettledKey)) {
+    if (ledger.processedEventKeys.includes(txSettledKey)) {
       const dupRefLog: WebhookLogEntry = {
         id: `WH-${Date.now()}-${Math.floor(Math.random() * 9999)}`,
         timestamp: new Date().toISOString(),
@@ -2382,7 +2491,7 @@ export async function processWebhookEvent(params: {
         signatureValid: true,
         duplicate: true,
         outcome: "duplicate_ignored",
-        detail: `Duplicate settlement webhook ignored by durable unique transaction reference lock (${tx.txRef}).`,
+        detail: `Duplicate settlement webhook ignored by unique transaction reference lock (${tx.txRef}).`,
       };
       ledger.webhookLogs.unshift(dupRefLog);
       persistWebhookLogDoc(dupRefLog);
@@ -2407,13 +2516,37 @@ export async function processWebhookEvent(params: {
         tx.failureReason,
       );
     } else if (params.providerId === "flutterwave" && hasKey("FLW_SECRET_KEY")) {
-      // When real Flutterwave key is configured, independently confirm via Flutterwave Verify API!
+      // Independently confirm via Flutterwave Verify API (which atomically claims
+      // txSettledKey only after confirmation before triggering fulfilment).
       const apiVerify = await verifyWithFlutterwaveTransactionApi(tx, "webhook:flutterwave");
       fulfilmentTriggered = apiVerify.fulfilmentTriggered;
-      if (apiVerify.confirmedPaid) {
-        ledger.processedEventKeys.unshift(txSettledKey);
-      }
     } else {
+      // Claim durable unique transaction-reference lock atomically before unlocking fulfilment
+      const durableTxClaim = await claimDurableWebhookEventKey({
+        dedupeKey: txSettledKey,
+        providerId: params.providerId,
+        txRef: tx.txRef,
+        eventId,
+        eventType,
+      });
+      if (durableTxClaim === false || ledger.processedEventKeys.includes(txSettledKey)) {
+        const dupRefLog: WebhookLogEntry = {
+          id: `WH-${Date.now()}-${Math.floor(Math.random() * 9999)}`,
+          timestamp: new Date().toISOString(),
+          providerId: params.providerId,
+          eventId,
+          eventType,
+          txRef: tx.txRef,
+          signatureValid: true,
+          duplicate: true,
+          outcome: "duplicate_ignored",
+          detail: `Duplicate settlement webhook ignored by durable unique transaction reference lock (${tx.txRef}).`,
+        };
+        ledger.webhookLogs.unshift(dupRefLog);
+        persistWebhookLogDoc(dupRefLog);
+        saveLedger();
+        return { statusCode: 200, ok: true, duplicate: true, fulfilmentTriggered: false, tx };
+      }
       ledger.processedEventKeys.unshift(txSettledKey);
       tx.status = "succeeded";
       tx.verifiedByServer = true;

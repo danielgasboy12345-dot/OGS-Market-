@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDurableFirestoreReady, loadDurableStoreSnapshot, registerDurableHydrator, scheduleDurableStoreSave } from "./firebaseDurable.ts";
+import { isEphemeralTmpAllowed } from "./durableCoordinator.ts";
 import { getAdminSuppliersOverview } from "./suppliers.ts";
 
 export type PolicySlug =
@@ -455,6 +456,10 @@ function saveStore() {
     if (store.privacyRequests.length > 2000) store.privacyRequests = store.privacyRequests.slice(0, 2000);
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("governance_store", store);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[governance] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
     fs.writeFileSync(STORE_FILE, JSON.stringify(store, null, 2), { mode: 0o600 });

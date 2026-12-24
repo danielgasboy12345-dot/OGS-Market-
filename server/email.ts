@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDurableFirestoreReady, loadDurableStoreSnapshot, registerDurableHydrator, scheduleDurableStoreSave } from "./firebaseDurable.ts";
+import { isEphemeralTmpAllowed } from "./durableCoordinator.ts";
 
 export type EmailTemplateType =
   | "purchase_confirmation"
@@ -76,6 +77,10 @@ function saveEmailLogs() {
     if (emailLogs.length > 300) emailLogs.length = 300;
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("email_logs", emailLogs);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[email] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
     fs.writeFileSync(EMAIL_LOG_FILE, JSON.stringify(emailLogs, null, 2), "utf8");

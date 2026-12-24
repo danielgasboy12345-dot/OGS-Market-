@@ -5,9 +5,9 @@
  *   This script is STRICTLY forbidden from restoring into production (`ogs-market---live`).
  *   It runs ONLY against:
  *     1. A local Firestore emulator (`FIRESTORE_EMULATOR_HOST` on 127.0.0.1/localhost AND
- *        a `demo-*` target project ID), OR
- *     2. An explicitly authorized non-production test project (`--allow-test-project=<id>`
- *        AND `--confirm-target=<id>` where `<id> !== "ogs-market---live"`).
+ *        a `demo-*` target project ID via CLI `--emulator-project=demo-<name>`), OR
+ *     2. An isolated non-production test Firestore instance via the exported programmatic API
+ *        (still strictly blocks `ogs-market---live`).
  *
  *   - DRY-RUN BY DEFAULT (decrypts, validates integrity & decodes all Firestore types without writing).
  *   - Preserves exact doc IDs, Timestamp, GeoPoint, DocumentReference (re-bound to target DB),
@@ -199,9 +199,12 @@ async function main() {
   }
 }
 
+const normalizeEntryPath = (p: string) =>
+  process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
+
 const isDirectEntry =
   typeof process.argv[1] === "string" &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  normalizeEntryPath(process.argv[1]) === normalizeEntryPath(fileURLToPath(import.meta.url));
 
 if (isDirectEntry) {
   main().catch((err) => {

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDurableFirestoreReady, loadDurableStoreSnapshot, registerDurableHydrator, scheduleDurableStoreSave } from "./firebaseDurable.ts";
+import { isEphemeralTmpAllowed } from "./durableCoordinator.ts";
 import type { Request, Response } from "express";
 import type { DecodedIdToken } from "firebase-admin/auth";
 import {
@@ -248,9 +249,13 @@ function saveStore() {
       scheduleDurableStoreSave("customer_security", custStore);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[customerSecurity] Refusing ephemeral /tmp write in production because durable Firestore is unavailable.");
+      return;
+    }
     fs.writeFileSync(STORE_FILE, JSON.stringify(custStore, null, 2), { mode: 0o600 });
   } catch {
-    // Best-effort temp persistence only when FIREBASE_SERVICE_ACCOUNT_JSON is missing
+    // Best-effort temp persistence only in local non-production sandbox
   }
 }
 

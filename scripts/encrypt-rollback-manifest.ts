@@ -242,6 +242,19 @@ export function verifyEncryptedManifestFile(
   const authTag = Buffer.from(envelope.authTagHex, "hex");
   const ciphertext = Buffer.from(envelope.ciphertextBase64, "base64");
 
+  if (salt.length !== 32 || iv.length !== 12 || authTag.length !== 16) {
+    throw new Error("Malformed encryption parameters in encrypted manifest envelope.");
+  }
+  if (
+    !header.scrypt ||
+    header.scrypt.N !== SCRYPT_PARAMS.N ||
+    header.scrypt.r !== SCRYPT_PARAMS.r ||
+    header.scrypt.p !== SCRYPT_PARAMS.p ||
+    header.scrypt.keyLen !== SCRYPT_PARAMS.keyLen
+  ) {
+    throw new Error("Unsupported or tampered scrypt KDF parameters in encrypted manifest envelope.");
+  }
+
   const key = crypto.scryptSync(passphrase, salt, header.scrypt.keyLen, {
     N: header.scrypt.N,
     r: header.scrypt.r,
@@ -296,16 +309,21 @@ async function main() {
     return;
   }
 
-  const passphrase = await resolvePassphraseInteractive("OGS_BACKUP_PASSPHRASE");
+  const passphrase = await resolvePassphraseInteractive("OGS_BACKUP_PASSPHRASE", {
+    confirm: !verifyOnly,
+  });
   const result = verifyOnly
     ? verifyEncryptedManifestFile(inPath, passphrase)
     : encryptRollbackManifestFile(inPath, passphrase, { outPath, removePlaintextAfterVerify });
   console.log(JSON.stringify(result, null, 2));
 }
 
+const normalizeEntryPath = (p: string) =>
+  process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
+
 const isDirectEntry =
   typeof process.argv[1] === "string" &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  normalizeEntryPath(process.argv[1]) === normalizeEntryPath(fileURLToPath(import.meta.url));
 
 if (isDirectEntry) {
   main().catch((err) => {

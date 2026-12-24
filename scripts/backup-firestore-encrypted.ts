@@ -460,9 +460,12 @@ async function main() {
   }
 }
 
+const normalizeEntryPath = (p: string) =>
+  process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
+
 const isDirectEntry =
   typeof process.argv[1] === "string" &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  normalizeEntryPath(process.argv[1]) === normalizeEntryPath(fileURLToPath(import.meta.url));
 
 if (isDirectEntry) {
   main().catch((err) => {

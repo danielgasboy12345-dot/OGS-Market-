@@ -49,10 +49,12 @@ async function getExpressBundle(): Promise<ExpressBundleModule> {
 async function ensureDurableHydrated(bundle: ExpressBundleModule): Promise<void> {
   const serviceAccountLoaded = bundle.isDurableFirestoreReady();
   const initError = bundle.getDurableInitError();
-  console.log("[admin-debug] vercel api handler", {
-    serviceAccountLoaded,
-    hasInitError: Boolean(initError),
-  });
+  if (process.env.NODE_ENV !== "production" && !process.env.VERCEL) {
+    console.log("[admin-debug] vercel api handler", {
+      serviceAccountLoaded,
+      hasInitError: Boolean(initError),
+    });
+  }
   if (!serviceAccountLoaded) return;
   if (!durableInitPromise) {
     durableInitPromise = (async () => {
@@ -78,9 +80,14 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   try {
     bundle = await getExpressBundle();
   } catch (err: unknown) {
-    const reason =
+    const rawReason =
       err instanceof Error ? err.message : "Serverless API bundle failed to initialize.";
-    return sendJsonError(res, 503, "FIREBASE_ADMIN_INIT_FAILED", reason);
+    console.error(`[vercel-api] Bundle init failed: ${rawReason}`);
+    const publicReason =
+      process.env.NODE_ENV === "production" || process.env.VERCEL
+        ? "Service initialization failed. Please try again later."
+        : rawReason;
+    return sendJsonError(res, 503, "FIREBASE_ADMIN_INIT_FAILED", publicReason);
   }
 
   try {
@@ -111,8 +118,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     await bundle.flushPendingDurableWrites();
     return;
   } catch (err: unknown) {
-    const reason = err instanceof Error ? err.message : "Unhandled API invocation error.";
-    console.error(`[vercel-api] Unhandled request error: ${reason}`);
-    return sendJsonError(res, 500, "INTERNAL_SERVER_ERROR", reason);
+    const rawReason = err instanceof Error ? err.message : "Unhandled API invocation error.";
+    console.error(`[vercel-api] Unhandled request error: ${rawReason}`);
+    const publicReason =
+      process.env.NODE_ENV === "production" || process.env.VERCEL
+        ? "An unexpected server error occurred. Please try again later."
+        : rawReason;
+    return sendJsonError(res, 500, "INTERNAL_SERVER_ERROR", publicReason);
   }
 }

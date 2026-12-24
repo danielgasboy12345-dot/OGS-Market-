@@ -13,6 +13,7 @@ import {
   SERVER_COLLECTIONS,
   setDurableDoc,
 } from "./firebaseDurable.ts";
+import { isEphemeralTmpAllowed } from "./durableCoordinator.ts";
 import {
   getEmailLogs,
   getEmailServiceStatus,
@@ -292,23 +293,57 @@ function saveSecretsMap() {
   }
 }
 
-function isSafeHttpsUrl(rawUrl: string): boolean {
+export function isSafeHttpsUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "https:") return false;
-    const host = parsed.hostname.toLowerCase();
+    const h = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+    if (!h) return false;
     if (
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "::1" ||
-      host === "0.0.0.0" ||
-      host === "169.254.169.254" ||
-      host.startsWith("10.") ||
-      host.startsWith("192.168.") ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-      host.endsWith(".local")
+      h === "localhost" ||
+      h.endsWith(".localhost") ||
+      h === "metadata.google.internal" ||
+      h === "metadata.goog" ||
+      h.endsWith(".local") ||
+      h.endsWith(".internal")
     ) {
       return false;
+    }
+    if (h.includes(":")) {
+      if (
+        h === "::" ||
+        h === "::1" ||
+        /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(h) ||
+        /^f[cd][0-9a-f]{0,2}:/.test(h) ||
+        /^fe[89ab][0-9a-f]:/.test(h) ||
+        /^::ffff:/.test(h) ||
+        /^0*:0*:0*:0*:0*:ffff:/.test(h) ||
+        /^64:ff9b:/.test(h) ||
+        /^2002:/.test(h) ||
+        /^2001:db8:/.test(h) ||
+        /^ff[0-9a-f]{2}:/.test(h)
+      ) {
+        return false;
+      }
+      return true;
+    }
+    if (/^(?:0x[0-9a-f]+|\d+)$/.test(h)) return false;
+    const parts = h.split(".");
+    if (parts.length >= 2 && parts.length <= 4 && parts.every((p) => /^(?:0x[0-9a-f]+|\d+)$/.test(p))) {
+      if (parts.length !== 4) return false;
+      const octets = parts.map((p) => (p.startsWith("0x") ? Number.parseInt(p, 16) : p.startsWith("0") && p.length > 1 ? Number.parseInt(p, 8) : Number.parseInt(p, 10)));
+      if (octets.some((o) => !Number.isFinite(o) || o < 0 || o > 255)) return false;
+      const [a, b] = octets;
+      if (a === 0 || a === 10 || a === 127) return false;
+      if (a === 100 && b >= 64 && b <= 127) return false;
+      if (a === 169 && b === 254) return false;
+      if (a === 172 && b >= 16 && b <= 31) return false;
+      if (a === 192 && b === 168) return false;
+      if (a === 192 && b === 0 && (octets[2] === 0 || octets[2] === 2)) return false;
+      if (a === 198 && (b === 18 || b === 19)) return false;
+      if (a === 198 && b === 51 && octets[2] === 100) return false;
+      if (a === 203 && b === 0 && octets[2] === 113) return false;
+      if (a >= 224) return false;
     }
     return true;
   } catch {
@@ -699,9 +734,13 @@ function saveStore() {
       scheduleDurableStoreSave("subscriptions_store", subStore);
       return;
     }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[subscriptions] Refusing ephemeral /tmp write in production because durable Firestore is unavailable.");
+      return;
+    }
     fs.writeFileSync(STORE_FILE, JSON.stringify(subStore, null, 2), { encoding: "utf8", mode: 0o600 });
   } catch {
-    // Best-effort tmp persistence only when FIREBASE_SERVICE_ACCOUNT_JSON is not yet configured
+    // Best-effort tmp persistence only in local non-production sandbox
   }
 }
 
@@ -1078,6 +1117,7 @@ export async function testSubscriptionSupplierConnection(params: {
         Authorization: `Bearer ${apiKey}`,
         Accept: "application/json",
       },
+      redirect: "error",
       signal: controller.signal,
     });
     clearTimeout(timer);
@@ -1304,6 +1344,7 @@ async function callSupplierAvailability(
     const resp = await fetch(url, {
       method: "GET",
       headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      redirect: "error",
       signal: controller.signal,
     });
     clearTimeout(timer);
@@ -1438,6 +1479,7 @@ async function dispatchSupplierActivation(params: {
         orderRef: params.orderRef,
         durationDays: product.durationDays,
       }),
+      redirect: "error",
       signal: controller.signal,
     });
     clearTimeout(timer);
@@ -1554,6 +1596,7 @@ async function dispatchSupplierRenewal(params: {
         customerEmail: subscription.customerEmail,
         durationDays: product.durationDays,
       }),
+      redirect: "error",
       signal: controller.signal,
     });
     clearTimeout(timer);
@@ -1606,6 +1649,7 @@ async function dispatchSupplierCancellation(params: {
         supplierTxRef: subscription.supplierTxRef,
         customerEmail: subscription.customerEmail,
       }),
+      redirect: "error",
     });
     if (!resp.ok) {
       return { ok: false, error: `Partner cancel returned HTTP ${resp.status}.` };
@@ -2371,6 +2415,7 @@ export async function refreshSubscriptionActivationStatus(params: {
     const resp = await fetch(url, {
       method: "GET",
       headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      redirect: "error",
       signal: controller.signal,
     });
     clearTimeout(timer);

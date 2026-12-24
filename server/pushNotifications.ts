@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDurableFirestoreReady, loadDurableStoreSnapshot, registerDurableHydrator, scheduleDurableStoreSave } from "./firebaseDurable.ts";
+import { isEphemeralTmpAllowed } from "./durableCoordinator.ts";
 
 // ============================================================================
 // PHASE 27: SECURE WEB PUSH NOTIFICATION ARCHITECTURE
@@ -141,6 +142,10 @@ function saveStore(): void {
   try {
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("push_notifications_store", store);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[pushNotifications] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
     const tmp = `${STORE_FILE}.${process.pid}.tmp`;

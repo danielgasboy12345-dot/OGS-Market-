@@ -9,6 +9,7 @@ import {
   SERVER_COLLECTIONS,
   setDurableDoc,
 } from "./firebaseDurable.ts";
+import { isEphemeralTmpAllowed } from "./durableCoordinator.ts";
 
 export type ActiveCheckoutCurrency = "NGN" | "USD" | "GBP";
 export const ACTIVE_CHECKOUT_CURRENCIES: readonly ActiveCheckoutCurrency[] = ["NGN", "USD", "GBP"] as const;
@@ -145,6 +146,10 @@ function saveStore() {
   try {
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("pricing", pricingStore);
+      return;
+    }
+    if (!isEphemeralTmpAllowed()) {
+      console.error("[pricing] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
     fs.writeFileSync(PRICING_FILE, JSON.stringify(pricingStore, null, 2), { mode: 0o600 });

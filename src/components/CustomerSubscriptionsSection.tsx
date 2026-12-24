@@ -229,6 +229,7 @@ export function CustomerSubscriptionsSection({
           displayCurrency: currency,
           transactionCurrency: txCurrency,
           providerId: activeProvider,
+          cartItems: [{ productId: sub.productId, qty: 1, division: 'subscription' }],
         }),
       });
       const quoteJson = (await quoteRes.json()) as {
@@ -268,6 +269,7 @@ export function CustomerSubscriptionsSection({
           totalUsd: sub.sellingPriceUsd,
           itemTitles: [`Renewal: ${sub.productTitle}`],
           divisions: ['subscription'],
+          cartItems: [{ productId: sub.productId, qty: 1, division: 'subscription' }],
           subscriptionItems: [
             {
               productId: sub.productId,

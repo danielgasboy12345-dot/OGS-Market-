@@ -2585,87 +2585,143 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         showToast('Please sign in with a verified account to request a refund.');
         return;
       }
-      const refundRef = `RF-${Math.floor(200 + Math.random() * 799)}`;
       const cleanReason = payload.reason.trim().slice(0, 300) || 'Customer refund request';
-      const entry: RefundRecord = {
-        id: refundRef,
-        refundRef,
-        orderRef: payload.orderRef,
-        userId: user.uid,
-        itemTitle: payload.itemTitle.slice(0, 140),
-        customerName: (user.displayName || 'OGS Customer').slice(0, 120),
-        market: payload.market,
-        reason: cleanReason,
-        amountUsd: Number(payload.amountUsd.toFixed(2)),
-        status: 'pending',
-      };
       try {
-        await setDoc(doc(db, 'refunds', refundRef), {
-          userId: user.uid,
-          refundRef: entry.refundRef,
-          orderRef: entry.orderRef,
-          itemTitle: entry.itemTitle,
-          customerName: entry.customerName,
-          market: entry.market,
-          reason: entry.reason,
-          amountUsd: entry.amountUsd,
-          status: 'pending',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+        const idToken = await user.getIdToken();
+        const resp = await fetch('/api/refunds', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            orderRef: payload.orderRef,
+            itemTitle: payload.itemTitle.slice(0, 140),
+            market: payload.market,
+            reason: cleanReason,
+            amountUsd: Number(payload.amountUsd.toFixed(2)),
+          }),
         });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `refunds/${refundRef}`);
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          refund?: {
+            refundRef: string;
+            orderRef: string;
+            userId: string;
+            itemTitle: string;
+            customerName: string;
+            market: string;
+            reason: string;
+            amountUsd: number;
+            status: RefundRecord['status'];
+          };
+        };
+        if (!resp.ok || !data.ok || !data.refund) {
+          showToast(data.error || 'Unable to submit refund request. Please try again.');
+          return;
+        }
+        const entry: RefundRecord = {
+          id: data.refund.refundRef,
+          refundRef: data.refund.refundRef,
+          orderRef: data.refund.orderRef,
+          userId: data.refund.userId,
+          itemTitle: data.refund.itemTitle,
+          customerName: data.refund.customerName,
+          market: data.refund.market as RefundRecord['market'],
+          reason: data.refund.reason,
+          amountUsd: data.refund.amountUsd,
+          status: data.refund.status,
+        };
+        setRefunds((prev) => [entry, ...prev]);
+        showToast(`Refund request ${entry.refundRef} submitted for Super Admin review`);
+      } catch {
+        showToast('Network error submitting refund request. Please try again.');
       }
-      setRefunds((prev) => [entry, ...prev]);
-      showToast(`Refund request ${refundRef} submitted for Super Admin review`);
     },
     [user, showToast],
   );
 
   const submitReview: StoreContextValue['submitReview'] = useCallback(
     async (payload) => {
-      const id = sanitizeId(`rev-${payload.productId}-${Date.now()}`);
       const targetProd = products.find((p) => p.id === payload.productId);
-      const hasPurchased = orders.some((o) =>
-        targetProd ? o.itemTitles.includes(targetProd.title) : false,
-      );
+      const cleanTitle = payload.title.trim().slice(0, 120);
+      const cleanComment = payload.comment.trim().slice(0, 1000);
+      const cleanRating = Math.min(5, Math.max(1, Math.round(payload.rating)));
+      if (!cleanTitle || !cleanComment) return;
+
+      if (user && user.emailVerified) {
+        try {
+          const idToken = await user.getIdToken();
+          const resp = await fetch('/api/reviews', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              productId: payload.productId,
+              productTitle: targetProd?.title,
+              rating: cleanRating,
+              title: cleanTitle,
+              comment: cleanComment,
+            }),
+          });
+          const data = (await resp.json().catch(() => ({}))) as {
+            ok?: boolean;
+            code?: string;
+            error?: string;
+            review?: {
+              id: string;
+              productId: string;
+              userId: string;
+              authorName: string;
+              rating: number;
+              title: string;
+              comment: string;
+              verifiedPurchase: boolean;
+              status: 'published';
+            };
+          };
+          if (!resp.ok || !data.ok || !data.review) {
+            showToast(data.error || 'Unable to submit review. Please try again.');
+            return;
+          }
+          const entry: ReviewRecord = {
+            ...data.review,
+            dateLabel: 'Just now',
+          };
+          setReviews((prev) => [entry, ...prev]);
+          showToast(
+            entry.verifiedPurchase
+              ? 'Verified purchase review submitted'
+              : 'Review submitted',
+          );
+          return;
+        } catch {
+          showToast('Network error submitting review. Please try again.');
+          return;
+        }
+      }
+
+      // Guest / unverified local preview fallback (never persisted to Firestore)
+      const id = sanitizeId(`rev-${payload.productId}-${Date.now()}`);
       const entry: ReviewRecord = {
         id,
         productId: payload.productId,
         userId: user?.uid || 'demo-user',
         authorName: (user?.displayName || 'Guest Customer').slice(0, 100),
-        rating: Math.min(5, Math.max(1, Math.round(payload.rating))),
-        title: payload.title.trim().slice(0, 120),
-        comment: payload.comment.trim().slice(0, 1000),
-        verifiedPurchase: Boolean(user && hasPurchased),
+        rating: cleanRating,
+        title: cleanTitle,
+        comment: cleanComment,
+        verifiedPurchase: false,
         status: 'published',
         dateLabel: 'Just now',
       };
-      if (!entry.title || !entry.comment) return;
-
-      if (user && user.emailVerified) {
-        try {
-          await setDoc(doc(db, 'reviews', id), {
-            id: entry.id,
-            productId: entry.productId,
-            userId: user.uid,
-            authorName: entry.authorName,
-            rating: entry.rating,
-            title: entry.title,
-            comment: entry.comment,
-            verifiedPurchase: entry.verifiedPurchase,
-            status: 'published',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, `reviews/${id}`);
-        }
-      }
       setReviews((prev) => [entry, ...prev]);
-      showToast('Review submitted');
+      showToast('Review added locally (sign in with a verified account to publish).');
     },
-    [products, orders, user, showToast],
+    [products, user, showToast],
   );
 
   const moderateReview = useCallback(

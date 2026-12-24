@@ -411,6 +411,15 @@ export const SERVER_COLLECTIONS = {
   publicSubscriptionProducts: "subscriptionProducts",
   subscriptionSuppliers: "serverSubscriptionSuppliers",
   customerSubscriptions: "serverCustomerSubscriptions",
+  orderIdempotency: "serverOrderIdempotency",
+  supplierInventory: "serverSupplierInventory",
+  digitalBlobs: "serverDigitalBlobs",
+  digitalBlobChunks: "serverDigitalBlobChunks",
+  reviewIdempotency: "serverReviewKeys",
+  scheduledJobRuns: "serverScheduledJobRuns",
+  jobQueue: "serverJobQueue",
+  reviews: "reviews",
+  refunds: "refunds",
   orders: "orders",
 } as const;
 
@@ -440,24 +449,155 @@ export async function hydrateAllDurableStores(): Promise<{ hydrated: number; ski
 }
 
 /**
- * Load a server-only store snapshot document from `serverStores/{storeKey}`.
+ * Explicit persistence strategy registry for `serverStores/*`.
+ * - `merge_append_lists`: Transactional read-merge-write unioning array records by `id` (or value)
+ *   so concurrent serverless instances never drop newly appended logs, tickets, or alerts.
+ * - `optimistic_version`: Transactional optimistic-concurrency check rejecting stale overwrites
+ *   when another serverless instance advanced the document version.
+ */
+export const STORE_PERSISTENCE_STRATEGIES: Record<
+  string,
+  { mode: "merge_append_lists" | "optimistic_version"; mergeArrayKeys?: string[] }
+> = {
+  payments_ledger: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["transactions", "disputes", "processedEventKeys", "webhookLogs", "auditLogs"],
+  },
+  supplier_ledger: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["fulfilmentOrders", "returnRequests", "notificationLogs", "failedJobs", "errorLogs", "syncLogs"],
+  },
+  digital_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["deliveries", "downloadEvents", "auditLogs"],
+  },
+  subscriptions_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["records", "processedWebhookKeys", "processedRenewalTxRefs", "notificationDedupeKeys", "webhookLogs", "auditLogs"],
+  },
+  customer_security: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["sessions", "auditEvents", "recoveryRequests"],
+  },
+  email_logs: { mode: "merge_append_lists" },
+  assistant_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["conversations", "tickets", "notifications", "proposals"],
+  },
+  analytics_expenses: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["expenses"],
+  },
+  marketing_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["campaigns", "coupons", "abandonedCarts", "subscribers", "events"],
+  },
+  automation_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["executions", "failureQueue", "approvals"],
+  },
+  fraud_risk_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["alerts", "events", "reviews"],
+  },
+  governance_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["auditLogs", "approvals", "incidents", "policies"],
+  },
+  command_centre_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["alerts", "notes", "actions"],
+  },
+  support_crm_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["tickets", "contacts", "messages", "events"],
+  },
+  push_notifications_store: {
+    mode: "merge_append_lists",
+    mergeArrayKeys: ["subscriptions", "deliveryLogs", "campaigns"],
+  },
+  pricing: { mode: "optimistic_version" },
+  international_store: { mode: "optimistic_version" },
+  product_intel_store: { mode: "optimistic_version" },
+  experience_store: { mode: "optimistic_version" },
+  beta_launch_store: { mode: "optimistic_version" },
+  launch_readiness_store: { mode: "optimistic_version" },
+};
+
+const knownStoreVersions = new Map<string, number>();
+const FIRESTORE_SAFE_SNAPSHOT_BYTES = 850_000;
+let testStoreDbOverride: Firestore | null = null;
+
+/**
+ * Strictly for isolated local OCC/merge persistence tests. Refused in production/Vercel.
+ */
+export function setDurableStoreDbOverrideForTesting(db: Firestore | null): void {
+  if (db !== null && (process.env.NODE_ENV === "production" || process.env.VERCEL)) {
+    throw new Error("Test store database override is forbidden in production.");
+  }
+  testStoreDbOverride = db;
+  if (db === null) {
+    knownStoreVersions.clear();
+  }
+}
+
+export function resetTrackedStoreVersionForTesting(storeKey: string, version: number): void {
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    throw new Error("Version override is forbidden in production.");
+  }
+  knownStoreVersions.set(storeKey, version);
+}
+
+function unionRecordsByKey(incoming: unknown[], remote: unknown[]): unknown[] {
+  const seen = new Set<string>();
+  const out: unknown[] = [];
+  for (const list of [incoming, remote]) {
+    for (const item of list) {
+      let key: string;
+      if (item && typeof item === "object") {
+        const obj = item as Record<string, unknown>;
+        const idVal = obj.id ?? obj.txRef ?? obj.orderRef ?? obj.deliveryId ?? obj.subscriptionId ?? obj.disputeId ?? obj.eventId;
+        key = typeof idVal === "string" || typeof idVal === "number" ? `id:${String(idVal)}` : `j:${JSON.stringify(item)}`;
+      } else {
+        key = `p:${String(item)}`;
+      }
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(item);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Load a server-only store snapshot document from `serverStores/{storeKey}` and track its OCC version.
  */
 export async function loadDurableStoreSnapshot<T>(storeKey: string): Promise<T | null> {
-  const { db } = getDurableFirebaseResources();
+  const db = testStoreDbOverride || getDurableFirebaseResources().db;
   if (!db) return null;
   const docId = toSafeFirestoreDocId(storeKey);
   const snap = await db.collection(SERVER_COLLECTIONS.stores).doc(docId).get();
-  if (!snap.exists) return null;
-  const data = snap.data() as { payload?: T } | undefined;
+  if (!snap.exists) {
+    knownStoreVersions.set(storeKey, 0);
+    return null;
+  }
+  const data = snap.data() as { payload?: T; version?: number } | undefined;
+  knownStoreVersions.set(storeKey, Number(data?.version || 0));
   return data?.payload ?? null;
 }
 
 /**
- * Persist a server-only store snapshot document to `serverStores/{storeKey}` (debounced 250ms).
- * Uses native Firestore maps/lists (never JSON.stringify).
+ * Persist a server-only store snapshot document to `serverStores/{storeKey}`.
+ * On serverless (Vercel), writes immediately to avoid losing debounced writes when the instance freezes.
+ * Otherwise debounces 250ms to conserve Firestore quota during bursty local edits.
  */
 export function scheduleDurableStoreSave(storeKey: string, payload: unknown): void {
   if (!isDurableFirestoreReady()) return;
+  if (process.env.VERCEL) {
+    void persistDurableStoreSnapshotNow(storeKey, payload);
+    return;
+  }
   const existing = pendingStoreWrites.get(storeKey);
   if (existing) clearTimeout(existing.timer);
   const timer = setTimeout(() => {
@@ -481,20 +621,75 @@ export async function flushPendingDurableWrites(): Promise<void> {
 }
 
 export async function persistDurableStoreSnapshotNow(storeKey: string, payload: unknown): Promise<boolean> {
-  const { db } = getDurableFirebaseResources();
+  const db = testStoreDbOverride || getDurableFirebaseResources().db;
   if (!db) return false;
   if (Date.now() < durableWriteCooldownUntil) return false;
   try {
+    const cleanPayload = sanitizeForFirestore(payload);
+    const estBytes = Buffer.byteLength(JSON.stringify(cleanPayload), "utf8");
+    if (estBytes > FIRESTORE_SAFE_SNAPSHOT_BYTES) {
+      console.error(
+        `[durable-firestore] Store "${storeKey}" exceeds safe 850 KB snapshot ceiling (${estBytes} bytes). Split into per-record documents.`,
+      );
+      return false;
+    }
+
     const docId = toSafeFirestoreDocId(storeKey);
-    await db
-      .collection(SERVER_COLLECTIONS.stores)
-      .doc(docId)
-      .set({
+    const ref = db.collection(SERVER_COLLECTIONS.stores).doc(docId);
+    const strategy = STORE_PERSISTENCE_STRATEGIES[storeKey] || { mode: "optimistic_version" as const };
+    const expectedVersion = knownStoreVersions.get(storeKey) ?? 0;
+
+    const committed = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const existingData = (snap.data() as { payload?: unknown; version?: number } | undefined) || {};
+      const remoteVersion = Number(existingData.version || 0);
+      let finalPayload: unknown = cleanPayload;
+
+      if (snap.exists && remoteVersion !== expectedVersion) {
+        if (strategy.mode === "merge_append_lists") {
+          if (Array.isArray(cleanPayload) && Array.isArray(existingData.payload)) {
+            finalPayload = unionRecordsByKey(cleanPayload, existingData.payload).slice(0, 500);
+          } else if (
+            cleanPayload &&
+            typeof cleanPayload === "object" &&
+            !Array.isArray(cleanPayload) &&
+            existingData.payload &&
+            typeof existingData.payload === "object" &&
+            !Array.isArray(existingData.payload)
+          ) {
+            const remoteObj = existingData.payload as Record<string, unknown>;
+            const localObj = cleanPayload as Record<string, unknown>;
+            const merged: Record<string, unknown> = { ...remoteObj, ...localObj };
+            for (const key of strategy.mergeArrayKeys || []) {
+              if (Array.isArray(localObj[key]) && Array.isArray(remoteObj[key])) {
+                merged[key] = unionRecordsByKey(localObj[key] as unknown[], remoteObj[key] as unknown[]).slice(0, 1000);
+              }
+            }
+            finalPayload = merged;
+          }
+        } else {
+          // Optimistic-concurrency conflict: refuse stale overwrite and refresh tracked version
+          knownStoreVersions.set(storeKey, remoteVersion);
+          console.warn(
+            `[durable-firestore] OCC conflict on "${storeKey}" (expected v${expectedVersion}, remote v${remoteVersion}); stale overwrite blocked.`,
+          );
+          return { ok: false as const, version: remoteVersion };
+        }
+      }
+
+      const nextVersion = remoteVersion + 1;
+      tx.set(ref, {
         storeKey,
-        payload: sanitizeForFirestore(payload),
+        version: nextVersion,
+        strategy: strategy.mode,
+        payload: sanitizeForFirestore(finalPayload),
         updatedAt: new Date().toISOString(),
       });
-    return true;
+      return { ok: true as const, version: nextVersion };
+    });
+
+    knownStoreVersions.set(storeKey, committed.version);
+    return committed.ok;
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "unknown error";
     recordDurableFailure(msg);

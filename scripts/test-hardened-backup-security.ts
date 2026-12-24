@@ -200,10 +200,11 @@ function runTests() {
       const outDir = path.join(tmpDir, "cli-out");
       fs.writeFileSync(goodEnv, `FIREBASE_SERVICE_ACCOUNT_JSON='${validSaSingleLine}'\n`, "utf8");
 
+      const tsxCli = path.resolve("node_modules", "tsx", "dist", "cli.mjs");
       const okRun = spawnSync(
-        "npx",
+        process.execPath,
         [
-          "tsx",
+          tsxCli,
           "scripts/backup-firestore-encrypted.ts",
           `--confirm-project=${EXPECTED_PROD_PROJECT_ID}`,
           `--env-file=${goodEnv}`,
@@ -224,9 +225,9 @@ function runTests() {
       const omittedEnv = path.join(tmpDir, "cli-omitted.env");
       fs.writeFileSync(omittedEnv, "APP_URL=https://ogs-market.vercel.app\n", "utf8");
       const failOmitted = spawnSync(
-        "npx",
+        process.execPath,
         [
-          "tsx",
+          tsxCli,
           "scripts/backup-firestore-encrypted.ts",
           `--confirm-project=${EXPECTED_PROD_PROJECT_ID}`,
           `--env-file=${omittedEnv}`,
@@ -245,9 +246,9 @@ function runTests() {
         "utf8",
       );
       const failTypo = spawnSync(
-        "npx",
+        process.execPath,
         [
-          "tsx",
+          tsxCli,
           "scripts/backup-firestore-encrypted.ts",
           `--confirm-project=${EXPECTED_PROD_PROJECT_ID}`,
           `--env-file=${typoEnv}`,
@@ -260,9 +261,9 @@ function runTests() {
 
       // Passing both --env-file and --sa-file fails closed
       const failBoth = spawnSync(
-        "npx",
+        process.execPath,
         [
-          "tsx",
+          tsxCli,
           "scripts/backup-firestore-encrypted.ts",
           `--confirm-project=${EXPECTED_PROD_PROJECT_ID}`,
           `--env-file=${goodEnv}`,
