@@ -12,3 +12,12 @@ coverage/
 firestore-debug.log
 firebase-debug.log
 ui-debug.log
+backups/
+*.ogsbackup.enc
+*.ogsbackup.meta.json
+*.backup.enc
+*.manifest.enc
+*service-account*.json
+firebase-adminsdk-*.json
+
+
