@@ -226,9 +226,11 @@ export interface PersistedPaymentLedger {
 }
 
 const LEDGER_FILE = path.join(os.tmpdir(), "ogs-market-payment-ledger-v1.json");
+const EPHEMERAL_DEV_SANDBOX_SECRET = crypto.randomBytes(32).toString("hex");
 const FALLBACK_SANDBOX_SECRET =
-  process.env.PAYMENT_SANDBOX_SIGNING_SECRET ||
-  crypto.createHash("sha256").update(process.env.FIREBASE_PROJECT_ID || "ogs-market-test-sandbox-key").digest("hex");
+  (process.env.PAYMENT_SANDBOX_SIGNING_SECRET || "").trim().length >= 16
+    ? (process.env.PAYMENT_SANDBOX_SIGNING_SECRET || "").trim()
+    : EPHEMERAL_DEV_SANDBOX_SECRET;
 
 function getRawLedger(): PersistedPaymentLedger {
   try {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CURRENCIES, formatCurrency } from '../data/catalog';
+import { CURRENCIES, formatCurrency, isoCountryToMarketCurrencyKey, normalizeAddressCountryToIso } from '../data/catalog';
 import type {
   CurrencyCode,
   CurrencyQuoteInfo,
@@ -1286,7 +1286,7 @@ export function CheckoutView() {
                       onClick={() =>
                         addAddress({
                           label: `${CURRENCIES[deliveryCountry].country} Address`,
-                          country: deliveryCountry,
+                          country: normalizeAddressCountryToIso(deliveryCountry),
                           street: street.trim() || 'Pending street',
                           city: city.trim() || 'Pending city',
                           postal: postal.trim() || '00000',
@@ -1312,7 +1312,7 @@ export function CheckoutView() {
                           key={addr.id}
                           type="button"
                           onClick={() => {
-                            setDeliveryCountry(addr.country);
+                            setDeliveryCountry(isoCountryToMarketCurrencyKey(addr.country));
                             setStreet(addr.street);
                             setCity(addr.city);
                             setPostal(addr.postal);

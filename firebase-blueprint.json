@@ -13,7 +13,6 @@
         "brand": { "type": "string", "maxLength": 64 },
         "inventorySource": { "type": "string", "enum": ["sample", "supplier", "owned"] },
         "priceUsd": { "type": "number" },
-        "costUsd": { "type": "number" },
         "markupLabel": { "type": "string", "maxLength": 32 },
         "rating": { "type": "number" },
         "reviewsCount": { "type": "number" },
@@ -29,7 +28,20 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "title", "division", "category", "priceUsd", "costUsd", "status", "createdAt", "updatedAt"]
+      "required": ["id", "title", "division", "category", "priceUsd", "status", "createdAt", "updatedAt"]
+    },
+    "ProductCost": {
+      "title": "ProductCost",
+      "description": "Private wholesale and supplier product costs restricted exclusively to authorised administrators.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "costUsd": { "type": "number" },
+        "marginLabel": { "type": "string", "maxLength": 48 },
+        "supplierCostNotes": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "costUsd", "updatedAt"]
     },
     "ProductReview": {
       "title": "ProductReview",
@@ -126,7 +138,7 @@
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "label": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "country": { "type": "string", "enum": ["USD", "NGN", "GBP", "CAD", "GHS"] },
+        "country": { "type": "string", "enum": ["NG", "GB", "US", "CA", "GH"], "description": "ISO 3166-1 alpha-2 country code (separate from currency codes; legacy UK normalised to GB on save)." },
         "street": { "type": "string", "minLength": 1, "maxLength": 200 },
         "city": { "type": "string", "minLength": 1, "maxLength": 100 },
         "postal": { "type": "string", "minLength": 1, "maxLength": 32 },
@@ -307,26 +319,48 @@
     },
     "SubscriptionProduct": {
       "title": "SubscriptionProduct",
-      "description": "Authorised digital/SaaS subscription plan metadata and commercial pricing.",
+      "description": "Public customer-safe authorised digital/SaaS subscription plan metadata (no supplier costs or profit margins).",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "brand": { "type": "string", "maxLength": 64 },
         "category": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "supplierId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "description": { "type": "string", "maxLength": 600 },
         "durationDays": { "type": "number" },
+        "durationLabel": { "type": "string", "maxLength": 64 },
         "sellingPriceUsd": { "type": "number" },
-        "supplierCostUsd": { "type": "number" },
-        "estimatedProfitUsd": { "type": "number" },
+        "priceNgn": { "type": "number" },
+        "priceUsd": { "type": "number" },
+        "priceGbp": { "type": "number" },
         "renewalSupported": { "type": "boolean" },
         "cancellationSupported": { "type": "boolean" },
         "availability": { "type": "string", "enum": ["available", "out_of_stock", "paused"] },
         "published": { "type": "boolean" },
         "authorisedResaleConfirmed": { "type": "boolean" },
+        "fulfilmentMethod": { "type": "string", "maxLength": 64 },
+        "termsSummary": { "type": "string", "maxLength": 400 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "title", "category", "supplierId", "durationDays", "sellingPriceUsd", "supplierCostUsd", "renewalSupported", "availability", "published", "authorisedResaleConfirmed", "createdAt", "updatedAt"]
+      "required": ["id", "title", "category", "durationDays", "sellingPriceUsd", "renewalSupported", "availability", "published", "authorisedResaleConfirmed", "createdAt", "updatedAt"]
+    },
+    "SubscriptionProductCost": {
+      "title": "SubscriptionProductCost",
+      "description": "Private wholesale supplier costs, SKU, and estimated profit restricted exclusively to verified Super Admins.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "supplierId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "supplierProductSku": { "type": "string", "maxLength": 64 },
+        "supplierCostUsd": { "type": "number" },
+        "estimatedProfitUsd": { "type": "number" },
+        "wholesaleNotes": { "type": "string", "maxLength": 300 },
+        "markupLabel": { "type": "string", "maxLength": 48 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "supplierCostUsd", "updatedAt"]
     },
     "SubscriptionSupplier": {
       "title": "SubscriptionSupplier",
@@ -388,7 +422,11 @@
     },
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
-      "description": "Publicly readable OGS Market product catalog."
+      "description": "Publicly readable OGS Market product catalog (no wholesale costs or margins)."
+    },
+    "/productCosts/{productId}": {
+      "schema": { "$ref": "#/entities/ProductCost" },
+      "description": "Private wholesale and supplier costs readable and writable exclusively by administrators."
     },
     "/reviews/{reviewId}": {
       "schema": { "$ref": "#/entities/ProductReview" },
@@ -448,7 +486,11 @@
     },
     "/subscriptionProducts/{productId}": {
       "schema": { "$ref": "#/entities/SubscriptionProduct" },
-      "description": "Authorised subscription catalog items managed by Super Admin."
+      "description": "Publicly readable customer-safe subscription catalog items (no supplier costs or profit margins)."
+    },
+    "/subscriptionProductCosts/{productId}": {
+      "schema": { "$ref": "#/entities/SubscriptionProductCost" },
+      "description": "Private subscription supplier costs and profit estimates accessible exclusively to verified Super Admins."
     },
     "/subscriptionSuppliers/{supplierId}": {
       "schema": { "$ref": "#/entities/SubscriptionSupplier" },

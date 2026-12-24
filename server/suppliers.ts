@@ -2,7 +2,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isDurableFirestoreReady, loadDurableStoreSnapshot, registerDurableHydrator, scheduleDurableStoreSave } from "./firebaseDurable.ts";
+import {
+  isDurableFirestoreReady,
+  loadDurableStoreSnapshot,
+  loadEncryptedServerSecret,
+  registerDurableHydrator,
+  saveEncryptedServerSecret,
+  scheduleDurableStoreSave,
+} from "./firebaseDurable.ts";
 import type { CurrencyCode } from "./payments.ts";
 import {
   getTransactionForFulfilmentCheck,
@@ -363,7 +370,6 @@ interface PersistedSupplierLedger {
 }
 
 const SUPPLIER_LEDGER_FILE = path.join(os.tmpdir(), "ogs-market-supplier-ledger-v1.json");
-const SUPPLIER_SECRETS_FILE = path.join(os.tmpdir(), "ogs-market-supplier-secrets-v1.json");
 
 function isPrivateOrMetadataHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
@@ -504,13 +510,6 @@ function loadSupplierLedger(): PersistedSupplierLedger {
 }
 
 function loadSecretsMap(): Record<string, StoredSupplierSecrets> {
-  try {
-    if (fs.existsSync(SUPPLIER_SECRETS_FILE)) {
-      return JSON.parse(fs.readFileSync(SUPPLIER_SECRETS_FILE, "utf8")) as Record<string, StoredSupplierSecrets>;
-    }
-  } catch {
-    // ignore corrupt secrets file
-  }
   const envSandboxKey = (process.env.SUPPLIER_SANDBOX_API_KEY || "").trim();
   const initial: Record<string, StoredSupplierSecrets> = {};
   if (envSandboxKey) {
@@ -530,7 +529,7 @@ registerDurableHydrator(async () => {
   if (snap && typeof snap === "object") {
     Object.assign(supplierLedger, snap);
   }
-  const secretSnap = await loadDurableStoreSnapshot<Record<string, unknown>>("supplier_secrets");
+  const secretSnap = await loadEncryptedServerSecret<Record<string, StoredSupplierSecrets>>("supplier_secrets");
   if (secretSnap && typeof secretSnap === "object") {
     Object.assign(supplierSecretsMap, secretSnap);
   }
@@ -558,17 +557,13 @@ function saveSupplierLedger() {
 }
 
 function saveSecretsMap() {
-  try {
-    if (isDurableFirestoreReady()) {
-      scheduleDurableStoreSave("supplier_secrets", supplierSecretsMap);
-      return;
-    }
-    fs.writeFileSync(SUPPLIER_SECRETS_FILE, JSON.stringify(supplierSecretsMap, null, 2), {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-  } catch {
-    // Best-effort tmp persistence only when FIREBASE_SERVICE_ACCOUNT_JSON is missing
+  if (isDurableFirestoreReady()) {
+    void saveEncryptedServerSecret("supplier_secrets", supplierSecretsMap);
+    return;
+  }
+  // Never write plaintext supplier API keys to /tmp or public storage
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    console.error("[suppliers] Cannot persist supplier secrets without configured Firestore & ADMIN_SECURITY_SECRET.");
   }
 }
 
@@ -1997,8 +1992,6 @@ export function getPublicSyncedCatalog() {
     .filter((p) => p.reviewStatus === "approved_published")
     .map((p) => ({
       productId: p.catalogProductId,
-      supplierId: p.supplierId,
-      supplierProductId: p.supplierProductId,
       title: p.title,
       division: "physical" as const,
       category: p.category,

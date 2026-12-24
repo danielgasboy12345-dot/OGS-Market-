@@ -24,7 +24,6 @@ export interface CustomerSubRecordView {
   productId: string;
   productTitle: string;
   category: string;
-  supplierId: string;
   supplierName: string;
   fulfilmentMethod: string;
   status:

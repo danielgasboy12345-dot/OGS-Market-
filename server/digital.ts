@@ -215,9 +215,16 @@ const PRIVATE_VAULT_DIR = path.resolve(os.tmpdir(), "ogs-market-digital-vault");
 const EPHEMERAL_SIGNING_SECRET = crypto.randomBytes(32).toString("hex");
 
 function getSigningSecret(): string {
-  const configured = (process.env.DIGITAL_DOWNLOAD_SIGNING_SECRET || "").trim();
+  const configured = (process.env.DIGITAL_DOWNLOAD_SIGNING_SECRET || process.env.ADMIN_SECURITY_SECRET || "").trim();
   if (configured && configured.length >= 16 && !configured.startsWith("MY_")) {
     return configured;
+  }
+  const saJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (saJson.length >= 32 && !saJson.startsWith("MY_")) {
+    return crypto.createHash("sha256").update(`ogs-digital-sign:${saJson}`).digest("hex");
+  }
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    throw new Error("DIGITAL_DOWNLOAD_SIGNING_SECRET is required in production.");
   }
   return EPHEMERAL_SIGNING_SECRET;
 }
@@ -533,7 +540,6 @@ export function getPublicDigitalCatalog() {
       brand: "OGS Originals",
       inventorySource: "owned" as const,
       priceUsd: p.priceUsd,
-      costUsd: 0,
       markupLabel: "Owned Digital",
       rating: 4.9,
       reviewsCount: 12,

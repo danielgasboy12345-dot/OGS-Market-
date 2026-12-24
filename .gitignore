@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+.tmp/
+*rollback-manifest*.json
+*cost-migration-manifest*.json
+firestore-debug.log
+firebase-debug.log
+ui-debug.log

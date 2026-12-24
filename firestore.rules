@@ -50,10 +50,14 @@ service cloud.firestore {
       return code in ['USD', 'NGN', 'GBP', 'CAD', 'GHS'];
     }
 
+    function isValidCountryCode(code) {
+      return code is string && code.size() == 2 && code.matches('^[A-Z]{2}$') && code in ['NG', 'GB', 'US', 'CA', 'GH'];
+    }
+
     // --- Validation Blueprints ---
     function isValidProduct(data) {
-      return data.keys().hasAll(['id', 'title', 'division', 'category', 'priceUsd', 'costUsd', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'title', 'division', 'category', 'subcategory', 'brand', 'inventorySource', 'priceUsd', 'costUsd', 'markupLabel', 'rating', 'reviewsCount', 'badge', 'availabilityLabel', 'imageUrl', 'description', 'status', 'stockCount', 'supplierId', 'supplierProductId', 'lastStockSyncAt', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['id', 'title', 'division', 'category', 'priceUsd', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'division', 'category', 'subcategory', 'brand', 'inventorySource', 'priceUsd', 'markupLabel', 'rating', 'reviewsCount', 'badge', 'availabilityLabel', 'imageUrl', 'description', 'status', 'stockCount', 'supplierId', 'supplierProductId', 'lastStockSyncAt', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
         && data.division in ['physical', 'digital', 'subscription']
@@ -62,9 +66,8 @@ service cloud.firestore {
         && (!('brand' in data) || (data.brand is string && data.brand.size() <= 64))
         && (!('inventorySource' in data) || (data.inventorySource in ['sample', 'supplier', 'owned']))
         && data.priceUsd is number && data.priceUsd >= 0 && data.priceUsd <= 1000000
-        && data.costUsd is number && data.costUsd >= 0 && data.costUsd <= 1000000
         && data.status in ['published', 'active', 'draft', 'hidden']
-        && (!('markupLabel' in data) || (data.markupLabel is string && data.markupLabel.size() <= 32))
+        && (!('markupLabel' in data) || (data.markupLabel is string && data.markupLabel.size() <= 32 && !data.markupLabel.matches('^[+-]?[0-9]+(\\.[0-9]+)?%.*$')))
         && (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5))
         && (!('reviewsCount' in data) || (data.reviewsCount is number && data.reviewsCount >= 0))
         && (!('badge' in data) || (data.badge is string && data.badge.size() <= 40))
@@ -76,6 +79,16 @@ service cloud.firestore {
         && (!('supplierProductId' in data) || (data.supplierProductId is string && data.supplierProductId.size() <= 80))
         && (!('lastStockSyncAt' in data) || (data.lastStockSyncAt is string && data.lastStockSyncAt.size() <= 48))
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductCost(data) {
+      return data.keys().hasAll(['productId', 'costUsd', 'updatedAt'])
+        && data.keys().hasOnly(['productId', 'costUsd', 'marginLabel', 'supplierCostNotes', 'updatedAt'])
+        && isValidId(data.productId)
+        && data.costUsd is number && data.costUsd >= 0 && data.costUsd <= 1000000
+        && (!('marginLabel' in data) || (data.marginLabel is string && data.marginLabel.size() <= 48))
+        && (!('supplierCostNotes' in data) || (data.supplierCostNotes is string && data.supplierCostNotes.size() <= 300))
         && data.updatedAt is timestamp;
     }
 
@@ -159,7 +172,6 @@ service cloud.firestore {
         && data.userId == userId
         && isValidId(data.userId)
         && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
-        && isValidCurrency(data.country)
         && data.street is string && data.street.size() >= 1 && data.street.size() <= 200
         && data.city is string && data.city.size() >= 1 && data.city.size() <= 100
         && data.postal is string && data.postal.size() >= 1 && data.postal.size() <= 32
@@ -316,22 +328,41 @@ service cloud.firestore {
     }
 
     function isValidSubscriptionProduct(data) {
-      return data.keys().hasAll(['id', 'title', 'category', 'supplierId', 'durationDays', 'sellingPriceUsd', 'supplierCostUsd', 'renewalSupported', 'availability', 'published', 'authorisedResaleConfirmed', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'title', 'category', 'supplierId', 'durationDays', 'sellingPriceUsd', 'supplierCostUsd', 'estimatedProfitUsd', 'renewalSupported', 'cancellationSupported', 'availability', 'published', 'authorisedResaleConfirmed', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['id', 'title', 'category', 'durationDays', 'sellingPriceUsd', 'renewalSupported', 'availability', 'published', 'authorisedResaleConfirmed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'brand', 'category', 'description', 'durationDays', 'durationLabel', 'sellingPriceUsd', 'priceNgn', 'priceUsd', 'priceGbp', 'renewalSupported', 'cancellationSupported', 'availability', 'published', 'authorisedResaleConfirmed', 'fulfilmentMethod', 'termsSummary', 'imageUrl', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && (!('brand' in data) || (data.brand is string && data.brand.size() <= 64))
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 64
-        && isValidId(data.supplierId)
+        && (!('description' in data) || (data.description is string && data.description.size() <= 600))
         && data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 3650
+        && (!('durationLabel' in data) || (data.durationLabel is string && data.durationLabel.size() <= 64))
         && data.sellingPriceUsd is number && data.sellingPriceUsd >= 0 && data.sellingPriceUsd <= 1000000
-        && data.supplierCostUsd is number && data.supplierCostUsd >= 0 && data.supplierCostUsd <= 1000000
-        && (!('estimatedProfitUsd' in data) || data.estimatedProfitUsd is number)
+        && (!('priceNgn' in data) || (data.priceNgn is number && data.priceNgn >= 0 && data.priceNgn <= 1000000000))
+        && (!('priceUsd' in data) || (data.priceUsd is number && data.priceUsd >= 0 && data.priceUsd <= 1000000))
+        && (!('priceGbp' in data) || (data.priceGbp is number && data.priceGbp >= 0 && data.priceGbp <= 1000000))
         && data.renewalSupported is bool
         && (!('cancellationSupported' in data) || data.cancellationSupported is bool)
         && data.availability in ['available', 'out_of_stock', 'paused']
         && data.published is bool
         && data.authorisedResaleConfirmed is bool
+        && (!('fulfilmentMethod' in data) || (data.fulfilmentMethod is string && data.fulfilmentMethod.size() <= 64))
+        && (!('termsSummary' in data) || (data.termsSummary is string && data.termsSummary.size() <= 400))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000))
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubscriptionProductCost(data) {
+      return data.keys().hasAll(['productId', 'supplierCostUsd', 'updatedAt'])
+        && data.keys().hasOnly(['productId', 'supplierId', 'supplierProductSku', 'supplierCostUsd', 'estimatedProfitUsd', 'wholesaleNotes', 'markupLabel', 'updatedAt'])
+        && isValidId(data.productId)
+        && (!('supplierId' in data) || isValidId(data.supplierId))
+        && (!('supplierProductSku' in data) || (data.supplierProductSku is string && data.supplierProductSku.size() <= 64))
+        && data.supplierCostUsd is number && data.supplierCostUsd >= 0 && data.supplierCostUsd <= 1000000
+        && (!('estimatedProfitUsd' in data) || data.estimatedProfitUsd is number)
+        && (!('wholesaleNotes' in data) || (data.wholesaleNotes is string && data.wholesaleNotes.size() <= 300))
+        && (!('markupLabel' in data) || (data.markupLabel is string && data.markupLabel.size() <= 48))
         && data.updatedAt is timestamp;
     }
 
@@ -469,6 +500,14 @@ service cloud.firestore {
       allow delete: if isValidId(productId) && isAdmin();
     }
 
+    // Private wholesale & supplier product costs — strictly Super Admin / Admin only
+    match /productCosts/{productId} {
+      allow get: if isValidId(productId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(productId) && isAdmin() && isValidProductCost(incoming()) && incoming().productId == productId && incoming().updatedAt == request.time;
+      allow delete: if isValidId(productId) && isAdmin();
+    }
+
     match /reviews/{reviewId} {
       allow get: if isValidId(reviewId) && (existing().status == 'published' || isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
       allow list: if existing().status == 'published' || isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
@@ -514,8 +553,8 @@ service cloud.firestore {
       match /addresses/{addressId} {
         allow get: if isValidId(userId) && isValidId(addressId) && (isOwner(userId) || isAdmin());
         allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
-        allow create: if isValidId(userId) && isValidId(addressId) && isEmailVerified() && (isOwner(userId) || isAdmin()) && isValidSavedAddress(incoming(), userId) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-        allow update: if isValidId(userId) && isValidId(addressId) && isEmailVerified() && isValidSavedAddress(incoming(), userId) && incoming().userId == existing().userId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        allow create: if isValidId(userId) && isValidId(addressId) && isEmailVerified() && (isOwner(userId) || isAdmin()) && isValidSavedAddress(incoming(), userId) && isValidCountryCode(incoming().country) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(addressId) && isEmailVerified() && isValidSavedAddress(incoming(), userId) && (isValidCountryCode(incoming().country) || incoming().country == existing().country) && incoming().userId == existing().userId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
           isAdmin() ||
           (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'country', 'street', 'city', 'postal', 'phone', 'isPrimary', 'updatedAt']))
         );
@@ -602,6 +641,14 @@ service cloud.firestore {
       allow create: if isValidId(productId) && isAdmin() && isValidSubscriptionProduct(incoming()) && incoming().id == productId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(productId) && isAdmin() && isValidSubscriptionProduct(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isValidId(productId) && isAdmin();
+    }
+
+    // Private subscription supplier costs & estimated profit — strictly Super Admin only
+    match /subscriptionProductCosts/{productId} {
+      allow get: if isValidId(productId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create, update: if isValidId(productId) && isSuperAdmin() && isValidSubscriptionProductCost(incoming()) && incoming().productId == productId && incoming().updatedAt == request.time;
+      allow delete: if isValidId(productId) && isSuperAdmin();
     }
 
     match /subscriptionSuppliers/{supplierId} {

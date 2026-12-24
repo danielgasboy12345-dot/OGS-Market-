@@ -56,11 +56,7 @@ export function MarketplaceHeader({
     signOutUser,
   } = useStore();
 
-  const isOwnerAdminFallback = Boolean(
-    user?.emailVerified &&
-      user?.email?.trim().toLowerCase() === 'olamidegraphicstudio@gmail.com',
-  );
-  const showAdminConsoleEntry = Boolean(user && (isAdmin || isOwnerAdminFallback));
+  const showAdminConsoleEntry = Boolean(user && isAdmin);
 
   const [localQuery, setLocalQuery] = useState(controlledQuery ?? '');
   const [searchScope, setSearchScope] = useState<string>('all');

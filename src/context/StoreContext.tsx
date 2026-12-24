@@ -58,6 +58,7 @@ import {
   INITIAL_PRODUCTS,
   INITIAL_REVIEWS,
   convertActiveCurrencyAmount,
+  normalizeAddressCountryToIso,
 } from '../data/catalog';
 import type {
   AddressRecord,
@@ -864,7 +865,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       try {
         const snap = await getDocs(query(collection(db, 'products'), limit(60)));
         if (active && !snap.empty) {
-          const remote = snap.docs.map((d) => d.data() as ProductItem);
+          const remote = snap.docs.map((d) => {
+            const raw = d.data() as ProductItem;
+            const { costUsd: _omitCost, ...publicFields } = raw;
+            const safeMarkup =
+              typeof publicFields.markupLabel === 'string' && /^[+-]?\d+%/.test(publicFields.markupLabel.trim())
+                ? 'Standard'
+                : publicFields.markupLabel;
+            return { ...publicFields, markupLabel: safeMarkup } as ProductItem;
+          });
           const mergedMap = new Map<string, ProductItem>();
           for (const p of INITIAL_PRODUCTS) mergedMap.set(p.id, p);
           for (const r of remote) {
@@ -1263,10 +1272,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const addrSnap = await getDocs(
           query(collection(db, 'users', nextUser.uid, 'addresses'), limit(20)),
         );
-        const loaded = addrSnap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<AddressRecord, 'id'>),
-        }));
+        const loaded = addrSnap.docs.map((d) => {
+          const data = d.data() as Omit<AddressRecord, 'id'> & { country?: string };
+          return {
+            id: d.id,
+            ...data,
+            country: normalizeAddressCountryToIso(data.country),
+          };
+        });
         setAddresses(loaded);
       } catch (err) {
         console.warn('Unable to load saved addresses:', err);
@@ -2991,7 +3004,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         await setDoc(doc(db, 'users', user.uid, 'addresses', id), {
           userId: user.uid,
           label: addr.label.slice(0, 80),
-          country: addr.country,
+          country: normalizeAddressCountryToIso(addr.country),
           street: addr.street.slice(0, 200),
           city: addr.city.slice(0, 100),
           postal: addr.postal.slice(0, 32),
@@ -3251,8 +3264,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           brand: (item.brand || 'OGS Market').slice(0, 64),
           inventorySource: item.inventorySource,
           priceUsd: item.priceUsd,
-          costUsd: item.costUsd,
-          markupLabel: item.markupLabel.slice(0, 32),
+          markupLabel: /^[+-]?\d+%/.test((item.markupLabel || '').trim()) ? 'Standard' : item.markupLabel.slice(0, 32),
           rating: item.rating,
           reviewsCount: item.reviewsCount,
           badge: (item.badge || 'New').slice(0, 40),
@@ -3264,6 +3276,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        if (typeof item.costUsd === 'number' && Number.isFinite(item.costUsd) && item.costUsd >= 0) {
+          await setDoc(doc(db, 'productCosts', id), {
+            productId: id,
+            costUsd: item.costUsd,
+            updatedAt: serverTimestamp(),
+          });
+        }
         await recordAuditLog(
           'PRODUCT_CREATED',
           `products/${id}`,
@@ -3298,8 +3317,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             subcategory: (merged.subcategory || merged.category).slice(0, 64),
             brand: (merged.brand || 'OGS Market').slice(0, 64),
             priceUsd: merged.priceUsd,
-            costUsd: merged.costUsd,
-            markupLabel: merged.markupLabel.slice(0, 32),
+            markupLabel: /^[+-]?\d+%/.test((merged.markupLabel || '').trim()) ? 'Standard' : merged.markupLabel.slice(0, 32),
             availabilityLabel: merged.availabilityLabel.slice(0, 48),
             description: merged.description.slice(0, 500),
             status: merged.status,
@@ -3316,8 +3334,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             brand: (merged.brand || 'OGS Market').slice(0, 64),
             inventorySource: merged.inventorySource || 'sample',
             priceUsd: merged.priceUsd,
-            costUsd: merged.costUsd,
-            markupLabel: merged.markupLabel.slice(0, 32),
+            markupLabel: /^[+-]?\d+%/.test((merged.markupLabel || '').trim()) ? 'Standard' : merged.markupLabel.slice(0, 32),
             rating: merged.rating,
             reviewsCount: merged.reviewsCount,
             badge: (merged.badge || 'Updated').slice(0, 40),
@@ -3327,6 +3344,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             status: merged.status,
             stockCount: merged.stockCount,
             createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        if (typeof patch.costUsd === 'number' && Number.isFinite(patch.costUsd) && patch.costUsd >= 0) {
+          await setDoc(doc(db, 'productCosts', productId), {
+            productId,
+            costUsd: patch.costUsd,
             updatedAt: serverTimestamp(),
           });
         }

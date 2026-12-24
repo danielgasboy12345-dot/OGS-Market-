@@ -82,9 +82,21 @@ const ALLOWED_PUSH_HOST_PATTERNS = [
   "android.googleapis.com",
 ];
 
+const EPHEMERAL_DEV_PUSH_KEY = crypto.randomBytes(32);
+
 function getEncKey(): Buffer {
-  const secret = (process.env.PUSH_SUB_ENC_KEY || process.env.ADMIN_SECURITY_SECRET || "ogs-local-ephemeral-push-enc").trim();
-  return crypto.createHash("sha256").update(`ogs-push:${secret}`).digest();
+  const configured = (process.env.PUSH_SUB_ENC_KEY || process.env.ADMIN_SECURITY_SECRET || "").trim();
+  if (configured.length >= 16 && !configured.startsWith("MY_")) {
+    return crypto.createHash("sha256").update(`ogs-push:${configured}`).digest();
+  }
+  const saJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (saJson.length >= 32 && !saJson.startsWith("MY_")) {
+    return crypto.createHash("sha256").update(`ogs-push-sa:${saJson}`).digest();
+  }
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    throw new Error("PUSH_SUB_ENC_KEY or ADMIN_SECURITY_SECRET is required in production.");
+  }
+  return EPHEMERAL_DEV_PUSH_KEY;
 }
 
 function encryptEndpoint(endpoint: string): string {

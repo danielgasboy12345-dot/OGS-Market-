@@ -36,7 +36,6 @@ import { AdminBiDashboard } from './AdminBiDashboard';
 import { AdminCurrencyPricingPanel } from './AdminCurrencyPricingPanel';
 import { AdminMarketingDashboard } from './AdminMarketingDashboard';
 import { AdminAutomationCentre } from './AdminAutomationCentre';
-import { getBrowserPasskeyAssertion, isWebAuthnSupported } from '../lib/adminWebAuthn';
 import {
   AdminPaymentReadinessPanel,
   type PaymentMerchantReadinessReportView,
@@ -491,34 +490,15 @@ export function AdminDashboardView() {
     'idle' | 'verifying' | 'verified' | 'denied' | 'network_error'
   >('idle');
 
-  // Step-up re-authentication modal for high-risk actions
+  // Google re-authentication step-up modal for high-risk actions (within 10 minutes)
   const [stepUpPendingRetry, setStepUpPendingRetry] = useState<(() => Promise<void>) | null>(null);
-  const [stepUpPin, setStepUpPin] = useState('');
-  const [stepUpMfaCode, setStepUpMfaCode] = useState('');
   const [stepUpError, setStepUpError] = useState<string | null>(null);
   const [stepUpBusy, setStepUpBusy] = useState(false);
-  const [stepUpHasMfa, setStepUpHasMfa] = useState(false);
-  const [stepUpPasskeyCount, setStepUpPasskeyCount] = useState(0);
 
-  const openStepUpModal = useCallback(
-    async (retryFn: () => Promise<void>) => {
-      setStepUpPendingRetry(() => retryFn);
-      setStepUpPin('');
-      setStepUpMfaCode('');
-      setStepUpError(null);
-      try {
-        const res = await adminFetch('/api/admin/auth/status');
-        if (res.ok) {
-          const data = (await res.json()) as { mfaEnrolled?: boolean; passkeyCount?: number };
-          setStepUpHasMfa(Boolean(data.mfaEnrolled));
-          setStepUpPasskeyCount(Number(data.passkeyCount || 0));
-        }
-      } catch {
-        // Leave defaults
-      }
-    },
-    [adminFetch],
-  );
+  const openStepUpModal = useCallback(async (retryFn: () => Promise<void>) => {
+    setStepUpPendingRetry(() => retryFn);
+    setStepUpError(null);
+  }, []);
 
   async function handleSubmitStepUp(e: React.FormEvent) {
     e.preventDefault();
@@ -526,72 +506,24 @@ export function AdminDashboardView() {
     setStepUpBusy(true);
     setStepUpError(null);
     try {
+      const authRes = await signInWithGoogle(true);
+      if (!authRes.ok) {
+        setStepUpError(authRes.error || 'Google re-authentication was cancelled or failed.');
+        return;
+      }
       const res = await adminFetch('/api/admin/auth/step-up', {
         method: 'POST',
-        body: JSON.stringify({
-          pin: stepUpPin.trim() || undefined,
-          secondFactorCode: stepUpMfaCode.trim() || undefined,
-        }),
+        body: '{}',
       });
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
-        setStepUpError(data.error || 'Step-up verification failed.');
+        setStepUpError(data.error || 'Google identity confirmation failed.');
         return;
       }
       const retry = stepUpPendingRetry;
       setStepUpPendingRetry(null);
-      setStepUpPin('');
-      setStepUpMfaCode('');
-      showToast('Identity confirmed. Proceeding with sensitive action...');
+      showToast('Google identity confirmed. Proceeding with sensitive action...');
       await retry();
-    } finally {
-      setStepUpBusy(false);
-    }
-  }
-
-  async function handlePasskeyStepUp() {
-    if (!stepUpPendingRetry || stepUpBusy) return;
-    setStepUpBusy(true);
-    setStepUpError(null);
-    try {
-      const optRes = await adminFetch('/api/admin/auth/passkey/auth-options', {
-        method: 'POST',
-        body: JSON.stringify({ purpose: 'step_up' }),
-      });
-      const optData = (await optRes.json().catch(() => ({}))) as {
-        challengeId?: string;
-        options?: {
-          challenge: string;
-          rpId: string;
-          timeout?: number;
-          userVerification?: UserVerificationRequirement;
-          allowCredentials?: { id: string; type: 'public-key'; transports?: AuthenticatorTransport[] }[];
-        };
-        error?: string;
-      };
-      if (!optRes.ok || !optData.challengeId || !optData.options) {
-        setStepUpError(optData.error || 'Could not start passkey verification.');
-        return;
-      }
-      const assertion = await getBrowserPasskeyAssertion(optData.options);
-      const res = await adminFetch('/api/admin/auth/step-up', {
-        method: 'POST',
-        body: JSON.stringify({
-          passkeyChallengeId: optData.challengeId,
-          passkeyAssertion: assertion,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-      if (!res.ok || !data.ok) {
-        setStepUpError(data.error || 'Passkey verification failed.');
-        return;
-      }
-      const retry = stepUpPendingRetry;
-      setStepUpPendingRetry(null);
-      showToast('Passkey confirmed. Proceeding with sensitive action...');
-      await retry();
-    } catch (err) {
-      setStepUpError(err instanceof Error ? err.message : 'Passkey verification cancelled or unavailable.');
     } finally {
       setStepUpBusy(false);
     }
@@ -980,14 +912,13 @@ export function AdminDashboardView() {
     e.preventDefault();
     const cost = Math.max(0, Number(newProdCost) || 0);
     const price = Math.max(0, Number(newProdPrice) || 0);
-    const markupPct = cost > 0 ? `+${Math.round(((price - cost) / cost) * 100)}%` : 'Override';
     await createProduct({
       title: newProdTitle.trim(),
       division: newProdDivision,
       category: newProdCategory.trim() || 'General',
       costUsd: cost,
       priceUsd: price,
-      markupLabel: markupPct,
+      markupLabel: cost > 0 ? 'Standard' : 'Owned Digital',
       badge: newProdDivision === 'digital' ? 'Instant Download' : 'New Arrival',
       badgeTone: 'primary',
       availabilityLabel: newProdDivision === 'physical' ? 'In Stock' : 'Instant',
@@ -1649,7 +1580,9 @@ export function AdminDashboardView() {
                             </span>
                           </td>
                           <td className="py-3 pr-4 tabular-nums">
-                            ${prod.costUsd.toFixed(2)} {prod.costUsd === 0 ? '(Owned)' : ''}
+                            {typeof prod.costUsd === 'number'
+                              ? `$${prod.costUsd.toFixed(2)} ${prod.costUsd === 0 ? '(Owned)' : ''}`
+                              : 'Admin-only'}
                           </td>
                           <td className="py-3 pr-4 font-semibold tabular-nums">
                             ${prod.priceUsd.toFixed(2)}
@@ -3531,7 +3464,6 @@ export function AdminDashboardView() {
               <AdminSecuritySection
                 adminFetch={adminFetch}
                 onRequireStepUp={openStepUpModal}
-                onOpenPinReset={() => navigate('admin-login')}
                 onSignedOutAll={() => {
                   setAdminSessionState(false, null);
                   navigate('admin-login');
@@ -4332,7 +4264,7 @@ export function AdminDashboardView() {
         </div>
       )}
 
-      {/* Step-Up Re-Authentication Modal */}
+      {/* Step-Up Google Re-Authentication Modal */}
       {stepUpPendingRetry && (
         <div
           role="dialog"
@@ -4345,13 +4277,13 @@ export function AdminDashboardView() {
           >
             <div className="space-y-1">
               <span className="font-label text-label-sm uppercase tracking-wider text-light-primary">
-                Step-Up Verification Required
+                Google Re-Authentication Required
               </span>
               <h3 className="font-headline text-headline-sm text-light-on-surface">
                 Confirm Your Identity
               </h3>
               <p className="font-body text-body-sm text-light-on-surface-variant">
-                This sensitive operation requires fresh verification within the last 10 minutes.
+                This sensitive operation requires fresh sign-in with your authorised Google account within the last 10 minutes.
               </p>
             </div>
 
@@ -4359,49 +4291,6 @@ export function AdminDashboardView() {
               <p className="text-body-sm text-light-error bg-light-error-container/60 rounded p-2.5">
                 {stepUpError}
               </p>
-            )}
-
-            {stepUpHasMfa ? (
-              <label className="block space-y-1">
-                <span className="font-label text-label-md text-light-on-surface">
-                  Authenticator Code or Recovery Code
-                </span>
-                <input
-                  type="text"
-                  value={stepUpMfaCode}
-                  onChange={(e) => setStepUpMfaCode(e.target.value)}
-                  placeholder="6-digit code or XXXX-XXXX"
-                  autoComplete="one-time-code"
-                  className="w-full h-11 px-3 rounded border border-light-outline-variant bg-light-surface font-mono text-body-md text-light-on-surface"
-                />
-              </label>
-            ) : (
-              <label className="block space-y-1">
-                <span className="font-label text-label-md text-light-on-surface">
-                  4-Digit Super Admin PIN
-                </span>
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={4}
-                  value={stepUpPin}
-                  onChange={(e) => setStepUpPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder="••••"
-                  autoComplete="off"
-                  className="w-full h-11 px-3 rounded border border-light-outline-variant bg-light-surface font-mono text-title-md tracking-[0.4em] text-light-on-surface"
-                />
-              </label>
-            )}
-
-            {stepUpPasskeyCount > 0 && isWebAuthnSupported() && (
-              <button
-                type="button"
-                disabled={stepUpBusy}
-                onClick={handlePasskeyStepUp}
-                className="w-full py-2.5 rounded border border-light-primary text-light-primary font-label text-label-md hover:bg-light-primary-container/20 cursor-pointer"
-              >
-                Verify with Passkey Instead
-              </button>
             )}
 
             <div className="flex gap-2 pt-1">
@@ -4420,7 +4309,7 @@ export function AdminDashboardView() {
                 disabled={stepUpBusy}
                 className="flex-1 py-2.5 rounded bg-light-primary text-light-on-primary font-label text-label-md hover:bg-light-primary-container disabled:opacity-60 cursor-pointer"
               >
-                {stepUpBusy ? 'Verifying...' : 'Confirm & Continue'}
+                {stepUpBusy ? 'Opening Google...' : 'Confirm with Google'}
               </button>
             </div>
           </form>

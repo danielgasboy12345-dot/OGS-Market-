@@ -148,8 +148,15 @@ const EPHEMERAL_CUSTOMER_PEPPER = crypto.randomBytes(32);
 
 function getCustomerPepper(): Buffer {
   const envPepper = (process.env.CUSTOMER_PIN_PEPPER || "").trim();
-  if (envPepper.length >= 16) {
+  if (envPepper.length >= 16 && !envPepper.startsWith("MY_")) {
     return crypto.createHash("sha256").update(envPepper).digest();
+  }
+  const saJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (saJson.length >= 32 && !saJson.startsWith("MY_")) {
+    return crypto.createHash("sha256").update(`ogs-customer-pepper:${saJson}`).digest();
+  }
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    throw new Error("CUSTOMER_PIN_PEPPER is required in production.");
   }
   return EPHEMERAL_CUSTOMER_PEPPER;
 }

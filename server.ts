@@ -308,6 +308,7 @@ import {
   evaluateSubscriptionLifecycle,
   getAdminSubscriptionsOverview,
   getCustomerSubscriptions,
+  toCustomerSubscriptionView,
   getPublicSubscriptionCatalog,
   getSubscriptionAnalyticsSummary,
   getSubscriptionHealthSummary,
@@ -357,38 +358,29 @@ import type {
   SupportTicketPriority,
 } from "./server/assistant.ts";
 import {
+  AdminPinPepperMismatchError,
+  checkAdminAuthRateLimitAsync,
   checkRateLimit,
-  confirmTotpEnrollment,
   createAdminSession,
-  createPasskeyChallenge,
-  disableTotp,
   evaluateSuperAdminIdentity,
-  findValidTrustedDevice,
   getActiveAdminSession,
   getAdminSecurityAuditEvents,
+  getAdminSecurityAuditEventsAsync,
   getAdminSecurityStatusSnapshot,
   getDevicesAndSessionsSnapshot,
   getExpectedRequestHost,
-  hasStrongMfaEnrolled,
+  isAdminStorageError,
   isFreshGoogleAuth,
-  isPinConfigured,
   isSessionStepUpFresh,
-  isTotpEnabled,
   markSessionStepUp,
   maskClientIp,
   recordSecurityAudit,
-  registerPasskeyCredential,
-  removePasskey,
-  resetAdminPin,
+  recordSecurityAuditAsync,
+  revokeAdminSessionById,
   revokeAllAdminSessions,
   revokeCurrentAdminSession,
   revokeTrustedDeviceById,
-  setupInitialAdminPin,
-  startTotpEnrollment,
   validateCsrfRequest,
-  verifyAdminPinAttempt,
-  verifyPasskeyAssertion,
-  verifySecondFactorCode,
 } from "./server/adminSecurity.ts";
 import type { AdminSessionRecord } from "./server/adminSecurity.ts";
 import {
@@ -509,10 +501,51 @@ async function resolveOptionalUser(req: AuthenticatedRequest): Promise<DecodedId
   }
 }
 
-function isElevatedSuperAdminRequest(req: AuthenticatedRequest, decoded: DecodedIdToken): boolean {
+async function isElevatedSuperAdminRequest(req: AuthenticatedRequest, decoded: DecodedIdToken): Promise<boolean> {
   const idCheck = evaluateSuperAdminIdentity(decoded, SUPER_ADMIN_EMAIL);
   if (!idCheck.authorized) return false;
-  return Boolean(getActiveAdminSession(req, decoded.uid, true));
+  try {
+    return Boolean(await getActiveAdminSession(req, decoded.uid, true));
+  } catch (err) {
+    if (isAdminStorageError(err)) {
+      console.error(`[admin-security] Elevated session check failed closed: ${err.message}`);
+      return false;
+    }
+    throw err;
+  }
+}
+
+function handleAdminAuthError(res: Response, err: unknown, context: string): void {
+  if (res.headersSent) return;
+  if (isAdminStorageError(err)) {
+    res.status(503).json({
+      ok: false,
+      verified: false,
+      code: err.code,
+      error: err.message,
+      message: err.message,
+    });
+    return;
+  }
+  if (err instanceof AdminPinPepperMismatchError) {
+    res.status(500).json({
+      ok: false,
+      verified: false,
+      code: err.code,
+      error: err.message,
+      message: err.message,
+    });
+    return;
+  }
+  const msg = err instanceof Error ? err.message : "Unexpected administrator authentication error.";
+  console.error(`[admin-auth] ${context} error: ${msg}`);
+  res.status(500).json({
+    ok: false,
+    verified: false,
+    code: "ADMIN_AUTH_ERROR",
+    error: isProduction ? "An internal server error occurred. Please try again later." : msg,
+    message: isProduction ? "An internal server error occurred. Please try again later." : msg,
+  });
 }
 
 // Layer 1: Verified Google Super Admin Identity (Firebase ID Token + Custom Claim OR SUPER_ADMIN_EMAIL)
@@ -611,61 +644,69 @@ async function requireAdminIdentityOnly(
   }
 }
 
-// Layer 1 + Layer 2 + CSRF: Verified Google Identity AND active PIN/MFA-verified HttpOnly Admin Session Cookie
+// Layer 1 + Layer 2 + CSRF: Verified Google Identity AND active HttpOnly Admin Session Cookie
 async function requireVerifiedAdmin(
   req: AuthenticatedRequest,
   res: Response,
   next: NextFunction,
 ) {
-  await requireAdminIdentityOnly(req, res, () => {
-    const decoded = req.decodedToken!;
-    const session = getActiveAdminSession(req, decoded.uid, true);
-    if (!session) {
-      res.status(401).json({
-        code: "ADMIN_SESSION_REQUIRED",
-        pinConfigured: isPinConfigured(),
-        error: isPinConfigured()
-          ? "Super Admin 4-digit PIN verification required to access administrator endpoints."
-          : "Complete initial 4-digit Super Admin PIN setup to unlock administrator endpoints.",
-      });
-      return;
+  await requireAdminIdentityOnly(req, res, async () => {
+    try {
+      const decoded = req.decodedToken!;
+      const session = await getActiveAdminSession(req, decoded.uid, true);
+      if (!session) {
+        res.status(401).json({
+          code: "ADMIN_SESSION_REQUIRED",
+          authMode: "google_only",
+          error: "Active Super Admin Google session required. Please sign in with your authorised Google account.",
+        });
+        return;
+      }
+      if (!validateCsrfRequest(req, session)) {
+        await recordSecurityAuditAsync({
+          eventType: "csrf_blocked",
+          severity: "high",
+          actorEmail: decoded.email || "super-admin",
+          req,
+          detail: `Blocked state-changing admin request lacking valid CSRF/Origin check on ${req.path}.`,
+        }).catch(() => {});
+        res.status(403).json({
+          code: "CSRF_BLOCKED",
+          error: "Cross-site request validation failed.",
+        });
+        return;
+      }
+      req.adminSession = session;
+      next();
+    } catch (err) {
+      handleAdminAuthError(res, err, `requireVerifiedAdmin:${req.path}`);
     }
-    if (!validateCsrfRequest(req, session)) {
-      recordSecurityAudit({
-        eventType: "csrf_blocked",
-        severity: "high",
-        actorEmail: decoded.email || "super-admin",
-        req,
-        detail: `Blocked state-changing admin request lacking valid CSRF/Origin check on ${req.path}.`,
-      });
-      res.status(403).json({
-        code: "CSRF_BLOCKED",
-        error: "Cross-site request validation failed.",
-      });
-      return;
-    }
-    req.adminSession = session;
-    next();
   });
 }
 
-// Layer 3: Immediate Step-Up Reauthentication (within 10 min) for high-risk financial & security actions
+// Layer 3: Fresh Google Reauthentication (within 10 min) for high-risk financial & security actions
 async function requireStepUpAdmin(
   req: AuthenticatedRequest,
   res: Response,
   next: NextFunction,
 ) {
-  await requireVerifiedAdmin(req, res, () => {
-    const session = req.adminSession!;
-    if (!isSessionStepUpFresh(session)) {
-      res.status(403).json({
-        code: "STEP_UP_REQUIRED",
-        mfaEnrolled: hasStrongMfaEnrolled(),
-        error: "High-risk administrator action requires fresh reauthentication (PIN or Authenticator/Passkey).",
-      });
-      return;
+  await requireVerifiedAdmin(req, res, async () => {
+    try {
+      const session = req.adminSession!;
+      const decoded = req.decodedToken!;
+      if (!isFreshGoogleAuth(decoded) && !isSessionStepUpFresh(session)) {
+        res.status(403).json({
+          code: "STEP_UP_REQUIRED",
+          authMode: "google_only",
+          reauthRequired: "google",
+          error: "High-risk administrator action requires fresh Google sign-in within the last 10 minutes.",
+        });
+        return;
+      }
+      next();
+    } catch (err) {
+      handleAdminAuthError(res, err, `requireStepUpAdmin:${req.path}`);
     }
-    next();
   });
 }
 
@@ -716,6 +757,30 @@ interface SupportOrderContext {
 function registerSafeErrorHandler(targetApp: express.Express) {
   // Global safe error handler — never expose internal stack traces to clients
   targetApp.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    if (isAdminStorageError(err)) {
+      recordServerError(req.path, 503, err.message);
+      if (res.headersSent) return;
+      res.status(503).json({
+        ok: false,
+        verified: false,
+        code: err.code,
+        error: err.message,
+        message: err.message,
+      });
+      return;
+    }
+    if (err instanceof AdminPinPepperMismatchError) {
+      recordServerError(req.path, 500, err.message);
+      if (res.headersSent) return;
+      res.status(500).json({
+        ok: false,
+        verified: false,
+        code: err.code,
+        error: err.message,
+        message: err.message,
+      });
+      return;
+    }
     const message = err instanceof Error ? err.message : "Unexpected server error";
     console.error(`[SERVER_ERROR] ${req.method} ${req.path}:`, message);
     recordServerError(req.path, 500, message);
@@ -779,11 +844,16 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       const clientIp = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown")
         .split(",")[0]
         .trim();
-      const isAuthSensitive = req.path.startsWith("/api/admin/auth/pin") || req.path.startsWith("/api/admin/auth/totp");
+      const isAuthSensitive =
+        req.path.startsWith("/api/admin/auth/google") ||
+        req.path.startsWith("/api/admin/auth/step-up") ||
+        req.path.startsWith("/api/admin/auth/pin") ||
+        req.path.startsWith("/api/admin/auth/totp");
+      const isPublicAi = req.path === "/api/ai/assistant";
       const isAdminApi = req.path.startsWith("/api/admin/") || req.path.startsWith("/api/ai/admin-insights");
       const rl = checkRateLimit(
-        `${isAuthSensitive ? "pin" : isAdminApi ? "admin" : "api"}:${clientIp}`,
-        isAuthSensitive ? 20 : isAdminApi ? 180 : 300,
+        `${isAuthSensitive ? "auth" : isPublicAi ? "ai" : isAdminApi ? "admin" : "api"}:${clientIp}`,
+        isAuthSensitive || isPublicAi ? 20 : isAdminApi ? 180 : 300,
         60_000,
       );
       if (!rl.allowed) {
@@ -1304,7 +1374,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       return;
     }
     const body = (req.body || {}) as { reason?: string };
-    const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+    const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
     const outcome = escalateServerSupportTicket({
       ticketRef: String(req.params.ticketRef || ""),
       requesterUid: decoded.uid,
@@ -1321,7 +1391,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       return;
     }
     const body = (req.body || {}) as { body?: string };
-    const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+    const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
     const outcome = replyServerSupportTicket({
       ticketRef: String(req.params.ticketRef || ""),
       senderUid: decoded.uid,
@@ -1816,7 +1886,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     const existingTx = getTransactionForFulfilmentCheck(txRef);
     if (existingTx && existingTx.userId && existingTx.userId !== "guest") {
       const decoded = await resolveOptionalUser(req);
-      if (!decoded || (decoded.uid !== existingTx.userId && !isElevatedSuperAdminRequest(req, decoded))) {
+      if (!decoded || (decoded.uid !== existingTx.userId && !(await isElevatedSuperAdminRequest(req, decoded)))) {
         res.status(403).json({ error: "Forbidden: Only the transaction owner can complete this sandbox payment." });
         return;
       }
@@ -1854,7 +1924,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     const existingTx = getTransactionForFulfilmentCheck(txRef);
     if (existingTx && existingTx.userId && existingTx.userId !== "guest") {
       const decoded = await resolveOptionalUser(req);
-      if (!decoded || (decoded.uid !== existingTx.userId && !isElevatedSuperAdminRequest(req, decoded))) {
+      if (!decoded || (decoded.uid !== existingTx.userId && !(await isElevatedSuperAdminRequest(req, decoded)))) {
         res.status(403).json({ verified: false, error: "Forbidden: You cannot verify another customer's transaction." });
         return;
       }
@@ -1946,7 +2016,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     }
     const decoded = await resolveOptionalUser(req);
     if (tx.userId && tx.userId !== "guest") {
-      if (!decoded || (decoded.uid !== tx.userId && !isElevatedSuperAdminRequest(req, decoded))) {
+      if (!decoded || (decoded.uid !== tx.userId && !(await isElevatedSuperAdminRequest(req, decoded)))) {
         res.status(403).json({ ok: false, error: "Forbidden: Only the order owner or Super Admin can update sync status." });
         return;
       }
@@ -2100,7 +2170,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       return;
     }
     const orderRef = String(req.params.orderRef || "").trim();
-    const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+    const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
 
     const central = getCentralOrderTracking(orderRef);
     const tx = getTransactionForFulfilmentCheck(orderRef);
@@ -2113,9 +2183,18 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
         res.status(403).json({ error: "Forbidden: You can only view tracking for your own orders." });
         return;
       }
+      const trackingPayload = isSuperAdmin
+        ? central
+        : {
+            ...central,
+            supplierId: undefined,
+            items: Array.isArray(central.items)
+              ? central.items.map(({ supplierId: _s, supplierProductId: _sp, ...item }) => item)
+              : [],
+          };
       res.json({
         ok: true,
-        tracking: central,
+        tracking: trackingPayload,
         eligibility: getOrderEligibilityFlags(central.trackingStage),
         requests: listOrderRequests(central.orderRef),
       });
@@ -2190,7 +2269,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     }
     const decoded = await resolveOptionalUser(req);
     const bodyEmail = String(((req.body || {}) as { email?: string }).email || "").trim().toLowerCase();
-    const isSuperAdmin = decoded ? isElevatedSuperAdminRequest(req, decoded) : false;
+    const isSuperAdmin = decoded ? await isElevatedSuperAdminRequest(req, decoded) : false;
     const ownsAuthed = decoded
       ? central.userId === decoded.uid ||
         (Boolean(decoded.email_verified) && Boolean(decoded.email) && central.customerEmail.toLowerCase() === decoded.email!.toLowerCase())
@@ -2223,7 +2302,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       res.json({ ok: true, requests: [] });
       return;
     }
-    const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+    const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
     const ownsOrder =
       central.userId === decoded.uid ||
       (Boolean(decoded.email_verified) && Boolean(decoded.email) && central.customerEmail.toLowerCase() === decoded.email!.toLowerCase());
@@ -2287,7 +2366,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     };
     const decoded = await resolveOptionalUser(req);
     const bodyEmail = String(body.email || "").trim().toLowerCase();
-    const isSuperAdmin = decoded ? isElevatedSuperAdminRequest(req, decoded) : false;
+    const isSuperAdmin = decoded ? await isElevatedSuperAdminRequest(req, decoded) : false;
     const ownsAuthed = decoded
       ? central.userId === decoded.uid ||
         (Boolean(decoded.email_verified) && Boolean(decoded.email) && central.customerEmail.toLowerCase() === decoded.email!.toLowerCase())
@@ -2582,7 +2661,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     res.status(outcome.statusCode).json(outcome);
   });
 
-  app.post("/api/admin/suppliers/orders/:orderRef/tracking", requireVerifiedAdmin, (req: AuthenticatedRequest, res: Response) => {
+  app.post("/api/admin/suppliers/orders/:orderRef/tracking", requireVerifiedAdmin, async (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body || {}) as {
       trackingStage?: TrackingStage;
       carrierName?: string;
@@ -2595,13 +2674,17 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       res.status(400).json({ error: "trackingStage is required." });
       return;
     }
-    // Require fresh Super Admin step-up verification for sensitive final overrides
+    // Require fresh Super Admin Google re-authentication for sensitive final overrides
     if (["delivered", "cancelled", "refunded"].includes(body.trackingStage)) {
-      if (!req.adminSession || !isSessionStepUpFresh(req.adminSession)) {
+      const fresh =
+        Boolean(req.adminSession && isSessionStepUpFresh(req.adminSession)) ||
+        Boolean(req.decodedToken && isFreshGoogleAuth(req.decodedToken));
+      if (!fresh) {
         res.status(403).json({
           code: "STEP_UP_REQUIRED",
-          mfaEnrolled: hasStrongMfaEnrolled(),
-          error: `Manually setting an order to "${body.trackingStage}" requires fresh Super Admin reauthentication.`,
+          authMode: "google_only",
+          mfaEnrolled: false,
+          error: `Manually setting an order to "${body.trackingStage}" requires fresh Google re-authentication within the last 10 minutes.`,
         });
         return;
       }
@@ -2987,7 +3070,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       return;
     }
     const body = (req.body || {}) as { version?: string };
-    const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+    const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
     const outcome = createCustomerSignedDownloadLink({
       deliveryId: String(req.params.deliveryId || ""),
       requesterUid: decoded.uid,
@@ -3169,9 +3252,13 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
   // PHASE 8: SUBSCRIPTION PRODUCTS, AUTHORISED SUPPLIERS & FULFILMENT
   // =====================================================================
 
-  // Public storefront authorised subscription catalog (zero supplier secrets)
+  // Public storefront authorised subscription catalog (zero supplier secrets or cost fields)
   app.get("/api/catalog/subscriptions", (_req: Request, res: Response) => {
-    res.json(getPublicSubscriptionCatalog());
+    try {
+      res.json(getPublicSubscriptionCatalog());
+    } catch {
+      res.status(500).json({ error: "Subscription catalog is temporarily unavailable." });
+    }
   });
 
   // Authenticated Customer Subscriptions (strictly scoped to verified buyer UID/email)
@@ -3203,7 +3290,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
         agreed?: boolean;
         agreementDisclosureAccepted?: boolean;
       };
-      const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+      const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
       const outcome = updateCustomerRenewalAgreement({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
@@ -3216,7 +3303,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
         res.status(outcome.statusCode).json({ error: outcome.error });
         return;
       }
-      res.json(outcome);
+      res.json({ ok: true, subscription: toCustomerSubscriptionView(outcome.subscription) });
     },
   );
 
@@ -3238,7 +3325,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       if (body.verifyBeforeRenew) {
         await verifyPaymentTransaction({ txRef: renewalTxRef });
       }
-      const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+      const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
       const outcome = await renewCustomerSubscription({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
@@ -3250,7 +3337,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
         res.status(outcome.statusCode).json({ error: outcome.error });
         return;
       }
-      res.json(outcome);
+      res.json({ ok: true, subscription: toCustomerSubscriptionView(outcome.subscription) });
     },
   );
 
@@ -3263,7 +3350,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
         res.status(401).json({ error: "Authentication required to check subscription status." });
         return;
       }
-      const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+      const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
       const outcome = await refreshSubscriptionActivationStatus({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
@@ -3274,7 +3361,12 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
         res.status(outcome.statusCode).json({ error: outcome.error });
         return;
       }
-      res.json(outcome);
+      res.json({
+        ok: true,
+        subscription: toCustomerSubscriptionView(outcome.subscription),
+        checkedLiveSupplier: outcome.checkedLiveSupplier,
+        message: outcome.message,
+      });
     },
   );
 
@@ -3288,7 +3380,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
         return;
       }
       const body = (req.body || {}) as { reason?: string };
-      const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+      const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
       const outcome = await cancelCustomerSubscription({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
@@ -3300,7 +3392,7 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
         res.status(outcome.statusCode).json({ error: outcome.error });
         return;
       }
-      res.json(outcome);
+      res.json({ ok: true, subscription: toCustomerSubscriptionView(outcome.subscription) });
     },
   );
 
@@ -4134,468 +4226,175 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
   );
 
   // ========================================================================
-  // SUPER ADMIN MULTI-LAYER AUTHENTICATION, PIN, TOTP, PASSKEYS & SESSIONS
+  // SUPER ADMIN AUTHENTICATION — GOOGLE SIGN-IN ONLY & SERVER SESSIONS
   // ========================================================================
 
-  // Check Google identity + PIN/MFA/trusted-device/session status (never leaks secret verifiers)
+  // Check Google identity + active session status (never leaks secrets)
   app.get(
     "/api/admin/auth/status",
     requireAdminIdentityOnly,
-    (req: AuthenticatedRequest, res: Response) => {
-      res.json(getAdminSecurityStatusSnapshot(req, req.decodedToken!, SUPER_ADMIN_EMAIL));
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        res.json(await getAdminSecurityStatusSnapshot(req, req.decodedToken!, SUPER_ADMIN_EMAIL));
+      } catch (err) {
+        handleAdminAuthError(res, err, "GET /api/admin/auth/status");
+      }
     },
   );
 
-  // Initial 4-digit Super Admin PIN creation (requires fresh Google auth within 5 minutes)
+  // Establish verified Super Admin HttpOnly session immediately after Google Sign-In verification
   app.post(
-    "/api/admin/auth/pin/setup",
+    "/api/admin/auth/google/session",
     requireAdminIdentityOnly,
-    (req: AuthenticatedRequest, res: Response) => {
-      const body = (req.body || {}) as {
-        pin?: string;
-        confirmPin?: string;
-        trustDevice?: boolean;
-        deviceLabel?: string;
-      };
-      const outcome = setupInitialAdminPin({
-        pin: String(body.pin || ""),
-        confirmPin: String(body.confirmPin || ""),
-        decoded: req.decodedToken!,
-        req,
-      });
-      if (!outcome.ok) {
-        res.status(outcome.statusCode).json(outcome);
-        return;
-      }
-      const session = createAdminSession({
-        req,
-        res,
-        decoded: req.decodedToken!,
-        authMethod: "google_pin",
-        trustDevice: Boolean(body.trustDevice),
-        deviceLabel: typeof body.deviceLabel === "string" ? body.deviceLabel : undefined,
-      });
-      res.status(201).json({
-        ok: true,
-        sessionVerified: true,
-        sessionId: session.id,
-        csrfToken: session.csrfToken,
-        status: getAdminSecurityStatusSnapshot(req, req.decodedToken!, SUPER_ADMIN_EMAIL),
-      });
-    },
-  );
-
-  // Verify 4-digit Super Admin PIN (+ optional MFA when device is unrecognised) and issue HttpOnly session cookie
-  app.post(
-    "/api/admin/auth/pin/verify",
-    requireAdminIdentityOnly,
-    (req: AuthenticatedRequest, res: Response) => {
-      const body = (req.body || {}) as {
-        pin?: string;
-        secondFactorCode?: string;
-        trustDevice?: boolean;
-        deviceLabel?: string;
-        passkeyChallengeId?: string;
-        passkeyAssertion?: {
-          credentialId: string;
-          clientDataJSON: string;
-          authenticatorData: string;
-          signature: string;
-        };
-      };
-      const pinOutcome = verifyAdminPinAttempt({
-        pin: String(body.pin || ""),
-        decoded: req.decodedToken!,
-        req,
-      });
-      if (!pinOutcome.ok) {
-        res.status(pinOutcome.statusCode).json(pinOutcome);
-        return;
-      }
-
-      const trustedDevice = findValidTrustedDevice(req);
-      const mfaEnrolled = hasStrongMfaEnrolled();
-      let authMethod: AdminSessionRecord["authMethod"] = "google_pin";
-      let markMfaVerified = false;
-
-      if (mfaEnrolled && !trustedDevice) {
-        // Strong factor required for new/unrecognised devices
-        if (body.passkeyChallengeId && body.passkeyAssertion) {
-          const pkRes = verifyPasskeyAssertion({
-            challengeId: body.passkeyChallengeId,
-            purpose: "auth",
-            credentialId: body.passkeyAssertion.credentialId,
-            clientDataJSON: body.passkeyAssertion.clientDataJSON,
-            authenticatorData: body.passkeyAssertion.authenticatorData,
-            signature: body.passkeyAssertion.signature,
-            decoded: req.decodedToken!,
-            req,
-          });
-          if (!pkRes.ok) {
-            res.status(pkRes.statusCode).json({ ...pkRes, code: "MFA_INVALID" });
-            return;
-          }
-          authMethod = "google_pin_passkey";
-          markMfaVerified = true;
-        } else if (body.secondFactorCode) {
-          const mfaRes = verifySecondFactorCode({
-            code: body.secondFactorCode,
-            actorEmail: req.decodedToken!.email || SUPER_ADMIN_EMAIL,
-            req,
-          });
-          if (!mfaRes.ok) {
-            res.status(401).json({ ok: false, code: "MFA_INVALID", error: mfaRes.error });
-            return;
-          }
-          authMethod = mfaRes.method === "recovery" ? "google_pin_recovery" : "google_pin_totp";
-          markMfaVerified = true;
-        } else {
-          res.status(403).json({
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
+        const rl = await checkAdminAuthRateLimitAsync(`google_session:${req.decodedToken!.uid}:${ip}`, 20, 60_000);
+        if (!rl.allowed) {
+          res.setHeader("Retry-After", String(rl.retryAfterSeconds));
+          res.status(429).json({
             ok: false,
-            code: "MFA_REQUIRED",
-            totpEnabled: isTotpEnabled(),
-            message: "New or unrecognised device detected. Verify with Authenticator App code, recovery code, or Passkey.",
+            code: "RATE_LIMITED",
+            error: `Too many sign-in attempts. Please wait ${rl.retryAfterSeconds} second(s).`,
           });
           return;
         }
-      } else if (trustedDevice) {
-        authMethod = "google_pin_trusted_device";
-      }
-
-      const session = createAdminSession({
-        req,
-        res,
-        decoded: req.decodedToken!,
-        authMethod,
-        trustDevice: Boolean(body.trustDevice),
-        deviceLabel: typeof body.deviceLabel === "string" ? body.deviceLabel : undefined,
-        markMfaVerified,
-        existingDeviceId: trustedDevice?.id,
-      });
-
-      res.json({
-        ok: true,
-        sessionVerified: true,
-        sessionId: session.id,
-        csrfToken: session.csrfToken,
-        status: getAdminSecurityStatusSnapshot(req, req.decodedToken!, SUPER_ADMIN_EMAIL),
-      });
-    },
-  );
-
-  // Secure PIN Reset (requires fresh Google auth <= 5 min + strong MFA if enrolled; revokes all old sessions)
-  app.post(
-    "/api/admin/auth/pin/reset",
-    requireAdminIdentityOnly,
-    (req: AuthenticatedRequest, res: Response) => {
-      const body = (req.body || {}) as {
-        newPin?: string;
-        confirmPin?: string;
-        secondFactorCode?: string;
-        passkeyChallengeId?: string;
-        passkeyAssertion?: {
-          credentialId: string;
-          clientDataJSON: string;
-          authenticatorData: string;
-          signature: string;
-        };
-      };
-
-      if (!isFreshGoogleAuth(req.decodedToken!)) {
-        res.status(403).json({
-          ok: false,
-          code: "REAUTH_REQUIRED",
-          error: "PIN reset requires fresh Google sign-in completed within the last 5 minutes.",
-        });
-        return;
-      }
-
-      let strongFactorVerified = false;
-      if (hasStrongMfaEnrolled()) {
-        if (body.passkeyChallengeId && body.passkeyAssertion) {
-          const pkRes = verifyPasskeyAssertion({
-            challengeId: body.passkeyChallengeId,
-            purpose: "auth",
-            credentialId: body.passkeyAssertion.credentialId,
-            clientDataJSON: body.passkeyAssertion.clientDataJSON,
-            authenticatorData: body.passkeyAssertion.authenticatorData,
-            signature: body.passkeyAssertion.signature,
-            decoded: req.decodedToken!,
-            req,
-          });
-          if (!pkRes.ok) {
-            res.status(pkRes.statusCode).json(pkRes);
-            return;
+        const existing = await getActiveAdminSession(req, req.decodedToken!.uid, true);
+        if (existing) {
+          if (isFreshGoogleAuth(req.decodedToken!) && !isSessionStepUpFresh(existing)) {
+            await markSessionStepUp(
+              existing,
+              req.decodedToken!.email || SUPER_ADMIN_EMAIL,
+              req,
+              "google",
+            );
           }
-          strongFactorVerified = true;
-        } else if (body.secondFactorCode) {
-          const mfaRes = verifySecondFactorCode({
-            code: body.secondFactorCode,
-            actorEmail: req.decodedToken!.email || SUPER_ADMIN_EMAIL,
-            req,
+          res.json({
+            ok: true,
+            authMode: "google_only",
+            sessionVerified: true,
+            sessionId: existing.id,
+            csrfToken: existing.csrfToken,
+            status: await getAdminSecurityStatusSnapshot(req, req.decodedToken!, SUPER_ADMIN_EMAIL),
           });
-          if (!mfaRes.ok) {
-            res.status(401).json({ ok: false, code: "MFA_INVALID", error: mfaRes.error });
-            return;
-          }
-          strongFactorVerified = true;
+          return;
         }
+        const session = await createAdminSession({
+          req,
+          res,
+          decoded: req.decodedToken!,
+          authMethod: "google_only",
+        });
+        res.status(201).json({
+          ok: true,
+          authMode: "google_only",
+          sessionVerified: true,
+          sessionId: session.id,
+          csrfToken: session.csrfToken,
+          status: await getAdminSecurityStatusSnapshot(req, req.decodedToken!, SUPER_ADMIN_EMAIL),
+        });
+      } catch (err) {
+        handleAdminAuthError(res, err, "POST /api/admin/auth/google/session");
       }
-
-      const outcome = resetAdminPin({
-        newPin: String(body.newPin || ""),
-        confirmPin: String(body.confirmPin || ""),
-        decoded: req.decodedToken!,
-        req,
-        strongFactorVerified,
-      });
-      if (!outcome.ok) {
-        res.status(outcome.statusCode).json(outcome);
-        return;
-      }
-
-      const session = createAdminSession({
-        req,
-        res,
-        decoded: req.decodedToken!,
-        authMethod: strongFactorVerified ? "google_pin_totp" : "google_pin",
-        markMfaVerified: strongFactorVerified,
-      });
-      res.json({
-        ok: true,
-        sessionVerified: true,
-        csrfToken: session.csrfToken,
-        status: getAdminSecurityStatusSnapshot(req, req.decodedToken!, SUPER_ADMIN_EMAIL),
-      });
     },
   );
 
-  // Immediate Step-Up Reauthentication (for refunds, payment configs, credentials, auth changes)
+  // Immediate Step-Up Reauthentication via fresh Google sign-in (within 10 minutes)
   app.post(
     "/api/admin/auth/step-up",
     requireVerifiedAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
-      const body = (req.body || {}) as {
-        pin?: string;
-        secondFactorCode?: string;
-        passkeyChallengeId?: string;
-        passkeyAssertion?: {
-          credentialId: string;
-          clientDataJSON: string;
-          authenticatorData: string;
-          signature: string;
-        };
-      };
-
-      const actorEmail = req.decodedToken!.email || SUPER_ADMIN_EMAIL;
-      if (hasStrongMfaEnrolled()) {
-        if (body.passkeyChallengeId && body.passkeyAssertion) {
-          const pkRes = verifyPasskeyAssertion({
-            challengeId: body.passkeyChallengeId,
-            purpose: "step_up",
-            credentialId: body.passkeyAssertion.credentialId,
-            clientDataJSON: body.passkeyAssertion.clientDataJSON,
-            authenticatorData: body.passkeyAssertion.authenticatorData,
-            signature: body.passkeyAssertion.signature,
-            decoded: req.decodedToken!,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actorEmail = req.decodedToken!.email || SUPER_ADMIN_EMAIL;
+        if (!isFreshGoogleAuth(req.decodedToken!)) {
+          await recordSecurityAuditAsync({
+            eventType: "step_up_failed",
+            severity: "warning",
+            actorEmail,
             req,
+            detail: "Step-up rejected because Google authentication was not refreshed within 10 minutes.",
+          }).catch(() => {});
+          res.status(403).json({
+            ok: false,
+            code: "GOOGLE_REAUTH_REQUIRED",
+            reauthRequired: "google",
+            error: "Please confirm your identity by signing in with your authorised Google account again.",
           });
-          if (!pkRes.ok) {
-            recordSecurityAudit({
-              eventType: "step_up_failed",
-              severity: "high",
-              actorEmail,
-              req,
-              detail: "Step-up passkey verification failed.",
-            });
-            res.status(pkRes.statusCode).json(pkRes);
-            return;
-          }
-          markSessionStepUp(req.adminSession!, actorEmail, req, "passkey");
-          res.json({ ok: true, stepUpFresh: true });
           return;
         }
-        if (body.secondFactorCode) {
-          const mfaRes = verifySecondFactorCode({ code: body.secondFactorCode, actorEmail, req });
-          if (!mfaRes.ok) {
-            recordSecurityAudit({
-              eventType: "step_up_failed",
-              severity: "high",
-              actorEmail,
-              req,
-              detail: "Step-up authenticator code verification failed.",
-            });
-            res.status(401).json({ ok: false, error: mfaRes.error });
-            return;
-          }
-          markSessionStepUp(req.adminSession!, actorEmail, req, mfaRes.method || "totp");
-          res.json({ ok: true, stepUpFresh: true });
-          return;
-        }
-        res.status(403).json({
-          ok: false,
-          code: "MFA_REQUIRED",
-          error: "Verify with your Authenticator App code, recovery code, or Passkey to authorize this sensitive action.",
-        });
-        return;
+        await markSessionStepUp(req.adminSession!, actorEmail, req, "google");
+        res.json({ ok: true, stepUpFresh: true, authMode: "google_only" });
+      } catch (err) {
+        handleAdminAuthError(res, err, "POST /api/admin/auth/step-up");
       }
-
-      if (!body.pin) {
-        res.status(400).json({ ok: false, error: "Enter your 4-digit Super Admin PIN to confirm." });
-        return;
-      }
-      const pinRes = verifyAdminPinAttempt({ pin: body.pin, decoded: req.decodedToken!, req });
-      if (!pinRes.ok) {
-        recordSecurityAudit({
-          eventType: "step_up_failed",
-          severity: "high",
-          actorEmail,
-          req,
-          detail: "Step-up PIN verification failed.",
-        });
-        res.status(pinRes.statusCode).json(pinRes);
-        return;
-      }
-      markSessionStepUp(req.adminSession!, actorEmail, req, "pin");
-      res.json({ ok: true, stepUpFresh: true });
     },
   );
 
-  // TOTP Authenticator App Enrollment & Management (step-up protected)
-  app.post(
-    "/api/admin/auth/totp/setup",
-    requireStepUpAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
-      const setup = startTotpEnrollment(req.decodedToken!.email || SUPER_ADMIN_EMAIL);
-      res.json({ ok: true, ...setup });
-    },
-  );
-
-  app.post(
-    "/api/admin/auth/totp/confirm",
-    requireStepUpAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
-      const body = (req.body || {}) as { code?: string };
-      const outcome = confirmTotpEnrollment({
-        code: String(body.code || ""),
-        actorEmail: req.decodedToken!.email || SUPER_ADMIN_EMAIL,
-        req,
-      });
-      res.status(outcome.statusCode).json(outcome);
-    },
-  );
-
-  app.post(
-    "/api/admin/auth/totp/disable",
-    requireStepUpAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
-      disableTotp(req.decodedToken!.email || SUPER_ADMIN_EMAIL, req);
-      res.json({ ok: true });
-    },
-  );
-
-  // WebAuthn Passkey Challenge & Management Routes
-  app.post(
-    "/api/admin/auth/passkey/register-options",
-    requireStepUpAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
-      const ch = createPasskeyChallenge({
-        uid: req.decodedToken!.uid,
-        email: req.decodedToken!.email || SUPER_ADMIN_EMAIL,
-        purpose: "register",
-        req,
-      });
-      res.json({ ok: true, ...ch });
-    },
-  );
-
-  app.post(
-    "/api/admin/auth/passkey/register-verify",
-    requireStepUpAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
-      const body = (req.body || {}) as {
-        challengeId?: string;
-        credentialId?: string;
-        label?: string;
-        clientDataJSON?: string;
-        spkiPublicKeyBase64Url?: string;
-        algorithm?: number;
-        transports?: string[];
-      };
-      if (!body.challengeId || !body.credentialId || !body.clientDataJSON || !body.spkiPublicKeyBase64Url) {
-        res.status(400).json({ ok: false, error: "Incomplete passkey registration payload." });
-        return;
-      }
-      const outcome = registerPasskeyCredential({
-        challengeId: body.challengeId,
-        credentialId: body.credentialId,
-        label: body.label || "Passkey",
-        clientDataJSON: body.clientDataJSON,
-        spkiPublicKeyBase64Url: body.spkiPublicKeyBase64Url,
-        algorithm: Number(body.algorithm || -7),
-        transports: body.transports,
-        decoded: req.decodedToken!,
-        req,
-      });
-      res.status(outcome.statusCode).json(outcome);
-    },
-  );
-
-  app.post(
-    "/api/admin/auth/passkey/auth-options",
-    requireAdminIdentityOnly,
-    (req: AuthenticatedRequest, res: Response) => {
-      const purpose = req.body?.purpose === "step_up" ? "step_up" : "auth";
-      const ch = createPasskeyChallenge({
-        uid: req.decodedToken!.uid,
-        email: req.decodedToken!.email || SUPER_ADMIN_EMAIL,
-        purpose,
-        req,
-      });
-      res.json({ ok: true, ...ch });
-    },
-  );
-
-  app.post(
-    "/api/admin/auth/passkey/remove",
-    requireStepUpAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
-      const id = String(req.body?.passkeyId || "");
-      const ok = removePasskey(id, req.decodedToken!.email || SUPER_ADMIN_EMAIL, req);
-      res.status(ok ? 200 : 404).json({ ok, error: ok ? undefined : "Passkey not found." });
-    },
-  );
-
-  // Trusted Devices, Active Sessions & Audit Log
+  // Active Sessions & Security Audit Log (Google-Only mode)
   app.get(
     "/api/admin/auth/devices",
     requireVerifiedAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
-      res.json({
-        ...getDevicesAndSessionsSnapshot(req.adminSession?.id),
-        auditEvents: getAdminSecurityAuditEvents(60),
-      });
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const [snapshot, auditEvents] = await Promise.all([
+          getDevicesAndSessionsSnapshot(req.adminSession?.id),
+          getAdminSecurityAuditEventsAsync(60),
+        ]);
+        res.json({
+          activeSessions: snapshot.activeSessions,
+          trustedDevices: [],
+          passkeys: [],
+          auditEvents,
+        });
+      } catch (err) {
+        handleAdminAuthError(res, err, "GET /api/admin/auth/devices");
+      }
+    },
+  );
+
+  app.post(
+    "/api/admin/auth/sessions/:sessionId/revoke",
+    requireStepUpAdmin,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const ok = await revokeAdminSessionById(
+          String(req.params.sessionId || ""),
+          req.decodedToken!.email || SUPER_ADMIN_EMAIL,
+          req,
+        );
+        res.status(ok ? 200 : 404).json({ ok, error: ok ? undefined : "Session not found or already revoked." });
+      } catch (err) {
+        handleAdminAuthError(res, err, "POST /api/admin/auth/sessions/:sessionId/revoke");
+      }
     },
   );
 
   app.post(
     "/api/admin/auth/devices/:deviceId/revoke",
     requireStepUpAdmin,
-    (req: AuthenticatedRequest, res: Response) => {
-      const ok = revokeTrustedDeviceById(
-        String(req.params.deviceId || ""),
-        req.decodedToken!.email || SUPER_ADMIN_EMAIL,
-        req,
-      );
-      res.status(ok ? 200 : 404).json({ ok, error: ok ? undefined : "Device not found or already revoked." });
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const ok = await revokeTrustedDeviceById(
+          String(req.params.deviceId || ""),
+          req.decodedToken!.email || SUPER_ADMIN_EMAIL,
+          req,
+        );
+        res.status(ok ? 200 : 404).json({ ok, error: ok ? undefined : "Device not found or already revoked." });
+      } catch (err) {
+        handleAdminAuthError(res, err, "POST /api/admin/auth/devices/:deviceId/revoke");
+      }
     },
   );
 
   app.post(
     "/api/admin/auth/logout",
-    (req: AuthenticatedRequest, res: Response) => {
-      revokeCurrentAdminSession(req, res, "super-admin");
-      res.json({ ok: true });
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        await revokeCurrentAdminSession(req, res, "super-admin");
+        res.json({ ok: true });
+      } catch (err) {
+        handleAdminAuthError(res, err, "POST /api/admin/auth/logout");
+      }
     },
   );
 
@@ -4603,30 +4402,34 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     "/api/admin/auth/logout-all",
     requireStepUpAdmin,
     async (req: AuthenticatedRequest, res: Response) => {
-      const revokedCount = revokeAllAdminSessions(
-        "Super Admin requested Sign Out All Devices",
-        req.decodedToken!.email || SUPER_ADMIN_EMAIL,
-        req,
-        res,
-      );
-      let firebaseTokensRevoked = false;
       try {
-        const adminAuth = getAdminAuth();
-        if (adminAuth && req.decodedToken?.uid) {
-          await adminAuth.revokeRefreshTokens(req.decodedToken.uid);
-          firebaseTokensRevoked = true;
+        const revokedCount = await revokeAllAdminSessions(
+          "Super Admin requested Sign Out All Devices",
+          req.decodedToken!.email || SUPER_ADMIN_EMAIL,
+          req,
+          res,
+        );
+        let firebaseTokensRevoked = false;
+        try {
+          const adminAuth = getAdminAuth();
+          if (adminAuth && req.decodedToken?.uid) {
+            await adminAuth.revokeRefreshTokens(req.decodedToken.uid);
+            firebaseTokensRevoked = true;
+          }
+        } catch {
+          // Expected on Google-hosted Starter Tier projects without IAM roles/firebaseauth.admin
         }
-      } catch {
-        // Expected on Google-hosted Starter Tier projects without IAM roles/firebaseauth.admin
+        res.json({
+          ok: true,
+          revokedCount,
+          firebaseTokensRevoked,
+          note: firebaseTokensRevoked
+            ? "All server admin sessions, trusted devices, and Firebase refresh tokens were revoked."
+            : "All server admin sessions and trusted devices were revoked. (Firebase refresh token revocation requires IAM on a user-owned GCP project.)",
+        });
+      } catch (err) {
+        handleAdminAuthError(res, err, "POST /api/admin/auth/logout-all");
       }
-      res.json({
-        ok: true,
-        revokedCount,
-        firebaseTokensRevoked,
-        note: firebaseTokensRevoked
-          ? "All server admin sessions, trusted devices, and Firebase refresh tokens were revoked."
-          : "All server admin sessions and trusted devices were revoked. (Firebase refresh token revocation requires IAM on a user-owned GCP project.)",
-      });
     },
   );
 
@@ -4662,24 +4465,31 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     },
   );
 
-  // Protected Super Admin Session Verification endpoint (verifies Google Identity + active PIN/MFA session status)
+  // Protected Super Admin Session Verification endpoint (Google Sign-In ONLY)
   app.get(
     "/api/admin/verify-session",
     requireAdminIdentityOnly,
-    (req: AuthenticatedRequest, res: Response) => {
-      const snapshot = getAdminSecurityStatusSnapshot(req, req.decodedToken!, SUPER_ADMIN_EMAIL);
-      res.json({
-        verified: true,
-        role: "super_admin",
-        email: req.decodedToken?.email || null,
-        sessionVerified: snapshot.sessionVerified,
-        pinConfigured: snapshot.pinConfigured,
-        mfaEnrolled: snapshot.mfaEnrolled,
-        mfaRequiredForThisLogin: snapshot.mfaRequiredForThisLogin,
-        trustedDeviceActive: snapshot.trustedDeviceActive,
-        stepUpFresh: snapshot.stepUpFresh,
-        csrfToken: snapshot.sessionVerified ? snapshot.csrfToken : null,
-      });
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const snapshot = await getAdminSecurityStatusSnapshot(req, req.decodedToken!, SUPER_ADMIN_EMAIL);
+        res.json({
+          verified: true,
+          authMode: "google_only",
+          role: "super_admin",
+          email: req.decodedToken?.email || null,
+          sessionVerified: snapshot.sessionVerified,
+          pinRequired: false,
+          pinConfigured: false,
+          mfaEnrolled: false,
+          mfaRequiredForThisLogin: false,
+          trustedDeviceActive: false,
+          stepUpFresh: snapshot.stepUpFresh,
+          googleReauthFresh: snapshot.googleReauthFresh,
+          csrfToken: snapshot.sessionVerified ? snapshot.csrfToken : null,
+        });
+      } catch (err) {
+        handleAdminAuthError(res, err, "GET /api/admin/verify-session");
+      }
     },
   );
 

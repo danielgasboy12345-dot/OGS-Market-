@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CURRENCIES, TRACKING_STAGE_META, formatCurrency } from '../data/catalog';
-import type { CurrencyCode, OrderRecord, TrackingStage } from '../data/catalog';
+import {
+  CURRENCIES,
+  SUPPORTED_ADDRESS_COUNTRIES,
+  TRACKING_STAGE_META,
+  formatAddressCountryLabel,
+  formatCurrency,
+} from '../data/catalog';
+import type { CountryIsoCode, CurrencyCode, OrderRecord, TrackingStage } from '../data/catalog';
 import { useStore } from '../context/StoreContext';
 import { MarketplaceHeader } from './MarketplaceHeader';
 import { CustomerReferralPanel } from './CustomerReferralPanel';
@@ -156,7 +162,7 @@ export function CustomerDashboardView() {
   // Add Address modal & delete confirmation
   const [addressModalOpen, setAddressModalOpen] = useState(false);
   const [addrLabel, setAddrLabel] = useState('');
-  const [addrCountry, setAddrCountry] = useState<CurrencyCode>('USD');
+  const [addrCountry, setAddrCountry] = useState<CountryIsoCode>('US');
   const [addrStreet, setAddrStreet] = useState('');
   const [addrCity, setAddrCity] = useState('');
   const [addrPostal, setAddrPostal] = useState('');
@@ -902,7 +908,7 @@ export function CustomerDashboardView() {
                         {addr.street}, {addr.city}, {addr.postal}
                       </p>
                       <p className="font-body text-body-sm text-light-on-surface-variant mt-1">
-                        {CURRENCIES[addr.country].country} • {addr.phone}
+                        {formatAddressCountryLabel(addr.country)} • {addr.phone}
                       </p>
                       <div className="flex items-center gap-3 mt-3 pt-2 border-t border-light-outline-variant">
                         {!addr.isPrimary && (
@@ -1293,12 +1299,12 @@ export function CustomerDashboardView() {
               />
               <select
                 value={addrCountry}
-                onChange={(e) => setAddrCountry(e.target.value as CurrencyCode)}
+                onChange={(e) => setAddrCountry(e.target.value as CountryIsoCode)}
                 className="w-full rounded border border-light-outline-variant px-3 py-2 font-body text-body-md"
               >
-                {Object.values(CURRENCIES).map((c) => (
+                {SUPPORTED_ADDRESS_COUNTRIES.map((c) => (
                   <option key={c.code} value={c.code}>
-                    {c.country}
+                    {c.name}
                   </option>
                 ))}
               </select>

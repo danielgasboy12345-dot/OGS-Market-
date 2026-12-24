@@ -120,7 +120,7 @@ export interface ProductItem {
   brand?: string;
   inventorySource?: 'sample' | 'supplier' | 'owned';
   priceUsd: number;
-  costUsd: number;
+  costUsd?: number;
   markupLabel: string;
   rating: number;
   reviewsCount: number;
@@ -154,8 +154,7 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'SoundPulse',
     inventorySource: 'sample',
     priceUsd: 189.0,
-    costUsd: 118.0,
-    markupLabel: '+60%',
+    markupLabel: 'Standard',
     rating: 4.9,
     reviewsCount: 412,
     badge: 'Best Seller',
@@ -190,8 +189,7 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'AeroTech',
     inventorySource: 'sample',
     priceUsd: 949.0,
-    costUsd: 690.0,
-    markupLabel: '+38%',
+    markupLabel: 'Standard',
     rating: 4.8,
     reviewsCount: 196,
     badge: 'Trending',
@@ -226,8 +224,7 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'Lumina',
     inventorySource: 'sample',
     priceUsd: 689.0,
-    costUsd: 495.0,
-    markupLabel: '+39%',
+    markupLabel: 'Standard',
     rating: 4.9,
     reviewsCount: 264,
     badge: 'Unlocked Global 5G',
@@ -261,8 +258,7 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'Vanguard',
     inventorySource: 'sample',
     priceUsd: 145.0,
-    costUsd: 82.0,
-    markupLabel: '+77%',
+    markupLabel: 'Standard',
     rating: 4.7,
     reviewsCount: 89,
     availabilityLabel: 'In Stock',
@@ -293,8 +289,7 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'AeroStride',
     inventorySource: 'sample',
     priceUsd: 118.0,
-    costUsd: 64.0,
-    markupLabel: '+84%',
+    markupLabel: 'Standard',
     rating: 4.8,
     reviewsCount: 328,
     badge: 'Save 15%',
@@ -327,8 +322,7 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'BrewCraft',
     inventorySource: 'sample',
     priceUsd: 265.0,
-    costUsd: 162.0,
-    markupLabel: '+64%',
+    markupLabel: 'Standard',
     rating: 4.8,
     reviewsCount: 214,
     availabilityLabel: 'In Stock',
@@ -359,8 +353,7 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'Atelier Lagos',
     inventorySource: 'sample',
     priceUsd: 135.0,
-    costUsd: 74.0,
-    markupLabel: '+82%',
+    markupLabel: 'Standard',
     rating: 4.9,
     reviewsCount: 178,
     availabilityLabel: 'In Stock',
@@ -391,8 +384,7 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'WorkCraft',
     inventorySource: 'sample',
     priceUsd: 329.0,
-    costUsd: 205.0,
-    markupLabel: '+60%',
+    markupLabel: 'Standard',
     rating: 4.8,
     reviewsCount: 142,
     badge: 'Home Office Pick',
@@ -422,8 +414,7 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'PureBotanics',
     inventorySource: 'sample',
     priceUsd: 44.0,
-    costUsd: 19.0,
-    markupLabel: '+132%',
+    markupLabel: 'Standard',
     rating: 4.9,
     reviewsCount: 310,
     badge: 'Clean Formula',
@@ -453,7 +444,6 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'OGS Originals',
     inventorySource: 'owned',
     priceUsd: 29.0,
-    costUsd: 0.0,
     markupLabel: 'Owned Digital',
     rating: 4.9,
     reviewsCount: 540,
@@ -487,7 +477,6 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'OGS Originals',
     inventorySource: 'owned',
     priceUsd: 18.0,
-    costUsd: 0.0,
     markupLabel: 'Owned Digital',
     rating: 4.8,
     reviewsCount: 382,
@@ -518,7 +507,6 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'OGS Originals',
     inventorySource: 'owned',
     priceUsd: 42.0,
-    costUsd: 0.0,
     markupLabel: 'Owned Digital',
     rating: 4.9,
     reviewsCount: 215,
@@ -548,7 +536,6 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'StudioKit',
     inventorySource: 'owned',
     priceUsd: 24.0,
-    costUsd: 0.0,
     markupLabel: 'Owned Digital',
     rating: 4.7,
     reviewsCount: 164,
@@ -576,8 +563,7 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'Canva',
     inventorySource: 'sample',
     priceUsd: 54.0,
-    costUsd: 34.0,
-    markupLabel: '+58%',
+    markupLabel: 'Standard',
     rating: 5.0,
     reviewsCount: 890,
     badge: 'Instant Activation',
@@ -606,8 +592,7 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'CapCut',
     inventorySource: 'sample',
     priceUsd: 38.0,
-    costUsd: 24.0,
-    markupLabel: '+58%',
+    markupLabel: 'Standard',
     rating: 4.9,
     reviewsCount: 412,
     badge: '6-Month Authorised',
@@ -636,8 +621,7 @@ export const INITIAL_PRODUCTS: ProductItem[] = [
     brand: 'Netflix',
     inventorySource: 'sample',
     priceUsd: 19.5,
-    costUsd: 13.0,
-    markupLabel: '+50%',
+    markupLabel: 'Standard',
     rating: 4.8,
     reviewsCount: 520,
     badge: 'Renewable',
@@ -1281,10 +1265,57 @@ export const INITIAL_TICKETS: TicketRecord[] = [
   },
 ];
 
+export type CountryIsoCode = 'NG' | 'GB' | 'US' | 'CA' | 'GH';
+
+export interface AddressCountryMeta {
+  code: CountryIsoCode;
+  name: string;
+  currencyKey: CurrencyCode;
+}
+
+export const SUPPORTED_ADDRESS_COUNTRIES: readonly AddressCountryMeta[] = [
+  { code: 'NG', name: 'Nigeria', currencyKey: 'NGN' },
+  { code: 'GB', name: 'United Kingdom', currencyKey: 'GBP' },
+  { code: 'US', name: 'United States', currencyKey: 'USD' },
+  { code: 'CA', name: 'Canada', currencyKey: 'CAD' },
+  { code: 'GH', name: 'Ghana', currencyKey: 'GHS' },
+] as const;
+
+const LEGACY_TO_ISO_COUNTRY: Record<string, CountryIsoCode> = {
+  NG: 'NG',
+  NGN: 'NG',
+  GB: 'GB',
+  UK: 'GB',
+  GBP: 'GB',
+  US: 'US',
+  USD: 'US',
+  CA: 'CA',
+  CAD: 'CA',
+  GH: 'GH',
+  GHS: 'GH',
+};
+
+export function normalizeAddressCountryToIso(raw: string | undefined | null): CountryIsoCode {
+  const clean = String(raw || '').trim().toUpperCase();
+  return LEGACY_TO_ISO_COUNTRY[clean] || 'US';
+}
+
+export function isoCountryToMarketCurrencyKey(raw: CountryIsoCode | CurrencyCode | string): CurrencyCode {
+  const iso = normalizeAddressCountryToIso(raw);
+  const found = SUPPORTED_ADDRESS_COUNTRIES.find((c) => c.code === iso);
+  return found?.currencyKey || 'USD';
+}
+
+export function formatAddressCountryLabel(raw: CountryIsoCode | CurrencyCode | string): string {
+  const iso = normalizeAddressCountryToIso(raw);
+  const found = SUPPORTED_ADDRESS_COUNTRIES.find((c) => c.code === iso);
+  return found?.name || iso;
+}
+
 export interface AddressRecord {
   id: string;
   label: string;
-  country: CurrencyCode;
+  country: CountryIsoCode;
   street: string;
   city: string;
   postal: string;
@@ -1296,7 +1327,7 @@ export const INITIAL_ADDRESSES: AddressRecord[] = [
   {
     id: 'addr-us-default',
     label: 'United States (Default)',
-    country: 'USD',
+    country: 'US',
     street: '742 Market Street, Suite 4B',
     city: 'San Francisco',
     postal: 'CA 94102',
@@ -1306,7 +1337,7 @@ export const INITIAL_ADDRESSES: AddressRecord[] = [
   {
     id: 'addr-ng-lagos',
     label: 'Nigeria (Lagos Hub)',
-    country: 'NGN',
+    country: 'NG',
     street: '14 Admiralty Way, Lekki Phase 1',
     city: 'Lagos',
     postal: '106104',
@@ -1351,7 +1382,7 @@ export const INITIAL_AUDIT_LOGS: AuditLogRecord[] = [
   {
     id: 'audit-boot-1',
     actorUid: 'system',
-    actorEmail: 'olamidegraphicstudio@gmail.com',
+    actorEmail: 'system@ogsmarket.com',
     action: 'POLICY_VERIFIED',
     target: 'firestore.rules',
     details: 'Super Admin RBAC and server-side Firebase ID token verification active.',

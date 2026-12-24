@@ -3,10 +3,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  getDurableCollectionDocs,
   isDurableFirestoreReady,
   loadDurableStoreSnapshot,
+  loadEncryptedServerSecret,
   registerDurableHydrator,
+  saveEncryptedServerSecret,
   scheduleDurableStoreSave,
+  SERVER_COLLECTIONS,
+  setDurableDoc,
 } from "./firebaseDurable.ts";
 import {
   getEmailLogs,
@@ -216,7 +221,6 @@ interface PersistedSubscriptionStore {
 }
 
 const STORE_FILE = path.join(os.tmpdir(), "ogs-market-subscriptions-store-v1.json");
-const SECRETS_FILE = path.join(os.tmpdir(), "ogs-market-sub-secrets-v1.json");
 
 export const CANONICAL_SUBSCRIPTION_API_KEY_ENV = "SUBSCRIPTION_SUPPLIER_PARTNER_KEY";
 const LEGACY_SUBSCRIPTION_API_KEY_ENVS = [
@@ -253,30 +257,7 @@ export function resolveConfiguredSubscriptionApiKey(): {
   return { apiKey: "", configured: false, sourceEnvVar: null };
 }
 
-function loadSecretsMap(): Record<string, StoredSubscriptionSupplierSecrets> {
-  try {
-    if (fs.existsSync(SECRETS_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(SECRETS_FILE, "utf8")) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const sanitized: Record<string, StoredSubscriptionSupplierSecrets> = {};
-        for (const [id, entry] of Object.entries(parsed as Record<string, Partial<StoredSubscriptionSupplierSecrets>>)) {
-          if (!entry || typeof entry !== "object") continue;
-          sanitized[id] = {
-            apiKey: isUsableSecret(entry.apiKey) || undefined,
-            webhookSecret: isUsableSecret(entry.webhookSecret) || undefined,
-            updatedAt: typeof entry.updatedAt === "string" ? entry.updatedAt : new Date().toISOString(),
-          };
-        }
-        return sanitized;
-      }
-    }
-  } catch {
-    // Initialize empty secret map
-  }
-  return {};
-}
-
-const secretsMap: Record<string, StoredSubscriptionSupplierSecrets> = loadSecretsMap();
+const secretsMap: Record<string, StoredSubscriptionSupplierSecrets> = {};
 
 export function getSupplierApiKey(supplierId: string): {
   apiKey: string;
@@ -301,14 +282,13 @@ export function resolveSubscriptionWebhookSecret(supplierId: string): string {
 }
 
 function saveSecretsMap() {
-  try {
-    if (isDurableFirestoreReady()) {
-      scheduleDurableStoreSave("subscription_secrets", secretsMap);
-      return;
-    }
-    fs.writeFileSync(SECRETS_FILE, JSON.stringify(secretsMap, null, 2), { encoding: "utf8", mode: 0o600 });
-  } catch {
-    // Best-effort tmp persistence only when FIREBASE_SERVICE_ACCOUNT_JSON is not yet configured
+  if (isDurableFirestoreReady()) {
+    void saveEncryptedServerSecret("subscription_secrets", secretsMap);
+    return;
+  }
+  // Never write plaintext subscription supplier secrets to /tmp
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    console.error("[subscriptions] Cannot persist subscription secrets without configured Firestore & ADMIN_SECURITY_SECRET.");
   }
 }
 
@@ -595,13 +575,117 @@ registerDurableHydrator(async () => {
     if (Array.isArray(snap.webhookLogs)) subStore.webhookLogs = snap.webhookLogs;
     if (Array.isArray(snap.auditLogs)) subStore.auditLogs = snap.auditLogs;
   }
-  const secretSnap = await loadDurableStoreSnapshot<Record<string, StoredSubscriptionSupplierSecrets>>("subscription_secrets");
+  const secretSnap = await loadEncryptedServerSecret<Record<string, StoredSubscriptionSupplierSecrets>>("subscription_secrets");
   if (secretSnap && typeof secretSnap === "object") {
     for (const [k, v] of Object.entries(secretSnap)) {
       if (v && typeof v === "object") secretsMap[k] = v;
     }
   }
+  const privateCostDocs = await getDurableCollectionDocs<{
+    productId?: string;
+    supplierCostUsd?: number;
+    estimatedProfitUsd?: number;
+    supplierProductSku?: string;
+    supplierId?: string;
+  }>(SERVER_COLLECTIONS.subscriptionProductCosts, 500);
+  if (Array.isArray(privateCostDocs) && privateCostDocs.length > 0) {
+    const costById = new Map(privateCostDocs.map((c) => [c.productId || "", c]));
+    for (const prod of subStore.products) {
+      const priv = costById.get(prod.id);
+      if (!priv) continue;
+      if (typeof priv.supplierCostUsd === "number" && Number.isFinite(priv.supplierCostUsd) && priv.supplierCostUsd >= 0) {
+        prod.supplierCostUsd = Number(priv.supplierCostUsd.toFixed(2));
+        prod.estimatedProfitUsd = Number(
+          (typeof priv.estimatedProfitUsd === "number" && Number.isFinite(priv.estimatedProfitUsd)
+            ? priv.estimatedProfitUsd
+            : prod.sellingPriceUsd - prod.supplierCostUsd
+          ).toFixed(2),
+        );
+      }
+      if (typeof priv.supplierProductSku === "string" && priv.supplierProductSku.trim()) {
+        prod.supplierProductSku = priv.supplierProductSku.trim().slice(0, 64);
+      }
+    }
+  }
 });
+
+export interface PublicSubscriptionFirestoreDoc {
+  id: string;
+  title: string;
+  brand: string;
+  category: SubscriptionProductRecord["category"];
+  description: string;
+  durationDays: number;
+  durationLabel: string;
+  sellingPriceUsd: number;
+  renewalSupported: boolean;
+  cancellationSupported: boolean;
+  availability: SubscriptionProductRecord["availability"];
+  published: boolean;
+  authorisedResaleConfirmed: boolean;
+  fulfilmentMethod: SubscriptionFulfilmentMethod;
+  termsSummary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PrivateSubscriptionCostDoc {
+  productId: string;
+  supplierId: string;
+  supplierProductSku: string;
+  supplierCostUsd: number;
+  estimatedProfitUsd: number;
+  updatedAt: string;
+}
+
+export function toPublicSubscriptionFirestoreDoc(p: SubscriptionProductRecord): PublicSubscriptionFirestoreDoc {
+  return {
+    id: p.id,
+    title: p.title,
+    brand: p.brand,
+    category: p.category,
+    description: p.description,
+    durationDays: p.durationDays,
+    durationLabel: p.durationLabel,
+    sellingPriceUsd: p.sellingPriceUsd,
+    renewalSupported: p.renewalSupported,
+    cancellationSupported: p.cancellationSupported,
+    availability: p.availability,
+    published: p.published,
+    authorisedResaleConfirmed: p.authorisedResaleConfirmed,
+    fulfilmentMethod: p.fulfilmentMethod,
+    termsSummary: p.termsSummary,
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+  };
+}
+
+export function toPrivateSubscriptionCostDoc(p: SubscriptionProductRecord): PrivateSubscriptionCostDoc {
+  return {
+    productId: p.id,
+    supplierId: p.supplierId,
+    supplierProductSku: p.supplierProductSku,
+    supplierCostUsd: Number(p.supplierCostUsd.toFixed(2)),
+    estimatedProfitUsd: Number(p.estimatedProfitUsd.toFixed(2)),
+    updatedAt: p.updatedAt,
+  };
+}
+
+function persistSubscriptionProductSplit(product: SubscriptionProductRecord) {
+  if (!isDurableFirestoreReady()) return;
+  const publicDoc = toPublicSubscriptionFirestoreDoc(product);
+  const privateCostDoc = toPrivateSubscriptionCostDoc(product);
+  void setDurableDoc(
+    SERVER_COLLECTIONS.publicSubscriptionProducts,
+    product.id,
+    publicDoc as unknown as Record<string, unknown>,
+  );
+  void setDurableDoc(
+    SERVER_COLLECTIONS.subscriptionProductCosts,
+    product.id,
+    privateCostDoc as unknown as Record<string, unknown>,
+  );
+}
 
 function saveStore() {
   try {
@@ -696,7 +780,6 @@ export function getPublicSubscriptionCatalog() {
     brand: string;
     inventorySource: "supplier" | "sample";
     priceUsd: number;
-    costUsd: number;
     markupLabel: string;
     rating: number;
     reviewsCount: number;
@@ -742,7 +825,6 @@ export function getPublicSubscriptionCatalog() {
       inventorySource: sup?.isSandboxMock ? "sample" : "supplier",
       priceUsd: p.sellingPriceUsd,
       // Public-safe view: never expose wholesale supplier costs or internal margins
-      costUsd: 0,
       markupLabel: "Authorised",
       rating: 4.9,
       reviewsCount: 180,
@@ -1127,9 +1209,10 @@ export function upsertSubscriptionProduct(params: {
       "SUB_PRODUCT_UPDATED",
       existing.id,
       "success",
-      `Updated "${existing.title}" ($${existing.sellingPriceUsd}, cost=$${existing.supplierCostUsd}, estProfit=$${existing.estimatedProfitUsd}, published=${existing.published}).`,
+      `Updated "${existing.title}" (sell=$${existing.sellingPriceUsd}, private cost updated, published=${existing.published}).`,
     );
     saveStore();
+    persistSubscriptionProductSplit(existing);
     return { ok: true, product: existing };
   }
 
@@ -1167,9 +1250,10 @@ export function upsertSubscriptionProduct(params: {
     "SUB_PRODUCT_CREATED",
     record.id,
     "success",
-    `Created subscription "${record.title}" via ${supplier.name} ($${record.sellingPriceUsd}, est profit $${record.estimatedProfitUsd}).`,
+    `Created subscription "${record.title}" via ${supplier.name} (sell=$${record.sellingPriceUsd}, private cost stored).`,
   );
   saveStore();
+  persistSubscriptionProductSplit(record);
   return { ok: true, product: record };
 }
 
@@ -2594,13 +2678,85 @@ export async function processSubscriptionSupplierWebhook(params: {
 // 8. CUSTOMER & ADMIN QUERIES + ANALYTICS
 // =========================================================================
 
-export function getCustomerSubscriptions(params: { userId: string; email?: string }): CustomerSubscriptionRecord[] {
+export interface CustomerSubscriptionPublicView {
+  subscriptionId: string;
+  orderRef: string;
+  txRef: string;
+  userId: string;
+  customerName: string;
+  customerEmail: string;
+  productId: string;
+  productTitle: string;
+  category: string;
+  supplierName: string;
+  fulfilmentMethod: SubscriptionFulfilmentMethod;
+  status: CustomerSubscriptionStatus;
+  sellingPriceUsd: number;
+  startDate?: string;
+  expirationDate?: string;
+  nextRenewalReminderDate?: string;
+  renewalCount: number;
+  autoRenewAgreed: boolean;
+  renewalAgreementAt?: string;
+  renewalAgreementText?: string;
+  renewalSupported: boolean;
+  cancellationSupported: boolean;
+  supplierTxRef?: string;
+  activationInstruction?: string;
+  activationMode?: "automatic" | "awaiting_manual_supplier";
+  lastError?: string;
+  cancelledAt?: string;
+  cancellationReason?: string;
+  notifications: SubscriptionCustomerNotification[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function toCustomerSubscriptionView(r: CustomerSubscriptionRecord): CustomerSubscriptionPublicView {
+  return {
+    subscriptionId: r.subscriptionId,
+    orderRef: r.orderRef,
+    txRef: r.txRef,
+    userId: r.userId,
+    customerName: r.customerName,
+    customerEmail: r.customerEmail,
+    productId: r.productId,
+    productTitle: r.productTitle,
+    category: r.category,
+    supplierName: r.supplierName,
+    fulfilmentMethod: r.fulfilmentMethod,
+    status: r.status,
+    sellingPriceUsd: r.sellingPriceUsd,
+    startDate: r.startDate,
+    expirationDate: r.expirationDate,
+    nextRenewalReminderDate: r.nextRenewalReminderDate,
+    renewalCount: r.renewalCount,
+    autoRenewAgreed: r.autoRenewAgreed,
+    renewalAgreementAt: r.renewalAgreementAt,
+    renewalAgreementText: r.renewalAgreementText,
+    renewalSupported: r.renewalSupported,
+    cancellationSupported: r.cancellationSupported,
+    supplierTxRef: r.supplierTxRef,
+    activationInstruction: r.activationInstruction,
+    activationMode: r.activationMode,
+    lastError: r.lastError,
+    cancelledAt: r.cancelledAt,
+    cancellationReason: r.cancellationReason,
+    notifications: r.notifications,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+  };
+}
+
+export function getCustomerSubscriptions(params: { userId: string; email?: string }): CustomerSubscriptionPublicView[] {
   const emailLower = (params.email || "").toLowerCase();
-  return subStore.records.filter(
-    (r) =>
-      (r.userId !== "guest" && r.userId === params.userId) ||
-      (Boolean(emailLower) && r.customerEmail.toLowerCase() === emailLower),
-  );
+  return subStore.records
+    .filter(
+      (r) =>
+        (r.userId !== "guest" && r.userId === params.userId) ||
+        (Boolean(emailLower) && r.customerEmail.toLowerCase() === emailLower),
+    )
+    .map(toCustomerSubscriptionView);
 }
 
 export function getSubscriptionAnalyticsSummary() {

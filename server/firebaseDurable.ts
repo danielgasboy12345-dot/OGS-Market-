@@ -173,6 +173,9 @@ export function getDurableInitError(): string | null {
   return cachedInitError;
 }
 
+let lastFailedInitAt = 0;
+let lastFailedEnvHash = "";
+
 export function getDurableFirebaseResources(): {
   app: App | null;
   db: Firestore | null;
@@ -181,13 +184,29 @@ export function getDurableFirebaseResources(): {
   ready: boolean;
   error: string | null;
 } {
-  if (initAttempted) {
+  if (cachedApp && cachedDb) {
     return {
       app: cachedApp,
       db: cachedDb,
       projectId: cachedProjectId,
       databaseId: cachedDatabaseId,
-      ready: Boolean(cachedApp && cachedDb),
+      ready: true,
+      error: null,
+    };
+  }
+  const now = Date.now();
+  const currentEnvHash = crypto
+    .createHash("sha256")
+    .update((process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim())
+    .digest("hex");
+  // Avoid hammering logs on consecutive requests within 2s when env has NOT changed
+  if (initAttempted && cachedInitError && currentEnvHash === lastFailedEnvHash && now - lastFailedInitAt < 2_000) {
+    return {
+      app: null,
+      db: null,
+      projectId: cachedProjectId || appletConfig.projectId || null,
+      databaseId: cachedDatabaseId,
+      ready: false,
       error: cachedInitError,
     };
   }
@@ -196,12 +215,15 @@ export function getDurableFirebaseResources(): {
   const parsed = parseServiceAccountFromEnv();
   if (!parsed.ok || !parsed.account) {
     cachedInitError = parsed.error || "FIREBASE_SERVICE_ACCOUNT_JSON is not configured.";
+    cachedDatabaseId = (process.env.FIRESTORE_DATABASE_ID || appletConfig.firestoreDatabaseId || "(default)").trim() || "(default)";
+    lastFailedInitAt = now;
+    lastFailedEnvHash = currentEnvHash;
     console.error(`[firebase-admin] ${cachedInitError}`);
     return {
       app: null,
       db: null,
       projectId: appletConfig.projectId || null,
-      databaseId: (process.env.FIRESTORE_DATABASE_ID || appletConfig.firestoreDatabaseId || "(default)").trim() || "(default)",
+      databaseId: cachedDatabaseId,
       ready: false,
       error: cachedInitError,
     };
@@ -374,6 +396,7 @@ export function toSafeFirestoreDocId(raw: string): string {
 // --- Server-only Durable Collection Names (all blocked from browser clients in firestore.rules) ---
 export const SERVER_COLLECTIONS = {
   stores: "serverStores",
+  secrets: "serverSecrets",
   paymentTransactions: "serverPaymentTransactions",
   webhookEvents: "serverWebhookEvents",
   webhookLogs: "serverWebhookLogs",
@@ -384,6 +407,8 @@ export const SERVER_COLLECTIONS = {
   digitalDeliveries: "serverDigitalDeliveries",
   digitalDownloadEvents: "serverDigitalDownloadEvents",
   subscriptionProducts: "serverSubscriptionProducts",
+  subscriptionProductCosts: "subscriptionProductCosts",
+  publicSubscriptionProducts: "subscriptionProducts",
   subscriptionSuppliers: "serverSubscriptionSuppliers",
   customerSubscriptions: "serverCustomerSubscriptions",
   orders: "orders",
@@ -476,6 +501,118 @@ export async function persistDurableStoreSnapshotNow(storeKey: string, payload: 
     console.error(`[durable-firestore] Failed to save store "${storeKey}": ${msg}`);
     return false;
   }
+}
+
+export interface EncryptedSecretEnvelope {
+  v: 1;
+  alg: "aes-256-gcm";
+  ivHex: string;
+  tagHex: string;
+  ciphertextHex: string;
+  updatedAt: string;
+}
+
+function getSecretEncryptionKeyCandidates(): Buffer[] {
+  const keys: Buffer[] = [];
+  const primary = (process.env.ADMIN_SECURITY_SECRET || "").trim();
+  if (primary.length >= 16 && !primary.startsWith("MY_")) {
+    keys.push(crypto.createHash("sha256").update(`ogs-server-secrets:${primary}`).digest());
+  }
+  const saJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (saJson.length >= 32 && !saJson.startsWith("MY_")) {
+    const derived = crypto.createHash("sha256").update(`ogs-server-secrets-sa:${saJson}`).digest();
+    if (!keys.some((k) => k.equals(derived))) {
+      keys.push(derived);
+    }
+  }
+  return keys;
+}
+
+export function encryptServerSecretPayload(payload: unknown): EncryptedSecretEnvelope {
+  const key = getSecretEncryptionKeyCandidates()[0];
+  if (!key) {
+    throw new Error(
+      "Missing persistent server secret key (configure ADMIN_SECURITY_SECRET or FIREBASE_SERVICE_ACCOUNT_JSON).",
+    );
+  }
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const plaintext = JSON.stringify(payload);
+  const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    v: 1,
+    alg: "aes-256-gcm",
+    ivHex: iv.toString("hex"),
+    tagHex: tag.toString("hex"),
+    ciphertextHex: ciphertext.toString("hex"),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function decryptServerSecretPayload<T>(envelope: EncryptedSecretEnvelope): T | null {
+  const keys = getSecretEncryptionKeyCandidates();
+  if (!keys.length) return null;
+  for (const key of keys) {
+    try {
+      const iv = Buffer.from(envelope.ivHex, "hex");
+      const tag = Buffer.from(envelope.tagHex, "hex");
+      const ciphertext = Buffer.from(envelope.ciphertextHex, "hex");
+      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAuthTag(tag);
+      const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+      return JSON.parse(plaintext) as T;
+    } catch {
+      // Try next candidate key
+    }
+  }
+  return null;
+}
+
+export async function saveEncryptedServerSecret(secretKey: string, payload: unknown): Promise<boolean> {
+  const { db } = getDurableFirebaseResources();
+  if (!db) return false;
+  if (Date.now() < durableWriteCooldownUntil) return false;
+  try {
+    const docId = toSafeFirestoreDocId(secretKey);
+    const envelope = encryptServerSecretPayload(payload);
+    await db.collection(SERVER_COLLECTIONS.secrets).doc(docId).set(envelope);
+    return true;
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "unknown error";
+    recordDurableFailure(msg);
+    console.error(`[durable-firestore] Failed to save encrypted secret "${secretKey}": ${msg}`);
+    return false;
+  }
+}
+
+export async function loadEncryptedServerSecret<T>(secretKey: string): Promise<T | null> {
+  const { db } = getDurableFirebaseResources();
+  if (!db) return null;
+  const docId = toSafeFirestoreDocId(secretKey);
+  const snap = await db.collection(SERVER_COLLECTIONS.secrets).doc(docId).get();
+  if (snap.exists) {
+    const data = snap.data() as Partial<EncryptedSecretEnvelope> | undefined;
+    if (
+      data &&
+      data.v === 1 &&
+      data.alg === "aes-256-gcm" &&
+      typeof data.ivHex === "string" &&
+      typeof data.tagHex === "string" &&
+      typeof data.ciphertextHex === "string"
+    ) {
+      const decrypted = decryptServerSecretPayload<T>(data as EncryptedSecretEnvelope);
+      if (decrypted !== null) return decrypted;
+      console.error(`[durable-firestore] Unable to decrypt serverSecrets/${docId} with current keys.`);
+      return null;
+    }
+  }
+  // Read-only legacy migration fallback from unencrypted serverStores/{secretKey}
+  const legacy = await loadDurableStoreSnapshot<T>(secretKey);
+  if (legacy !== null) {
+    return legacy;
+  }
+  return null;
 }
 
 export async function setDurableDoc(

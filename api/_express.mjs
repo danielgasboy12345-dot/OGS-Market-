@@ -1,8 +1,8 @@
 // server.ts
 import "dotenv/config";
 import express from "express";
-import fs25 from "node:fs";
-import path25 from "node:path";
+import fs24 from "node:fs";
+import path24 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { GoogleGenAI } from "@google/genai";
 import { getApps as getApps2, initializeApp as initializeApp2 } from "firebase-admin/app";
@@ -10,9 +10,9 @@ import { getAuth } from "firebase-admin/auth";
 
 // server/analytics.ts
 import crypto8 from "node:crypto";
-import fs10 from "node:fs";
-import os9 from "node:os";
-import path10 from "node:path";
+import fs9 from "node:fs";
+import os8 from "node:os";
+import path9 from "node:path";
 
 // server/firebaseDurable.ts
 import crypto from "node:crypto";
@@ -125,14 +125,28 @@ function getConfiguredServiceAccountProjectId() {
 function getDurableInitError() {
   return cachedInitError;
 }
+var lastFailedInitAt = 0;
+var lastFailedEnvHash = "";
 function getDurableFirebaseResources() {
-  if (initAttempted) {
+  if (cachedApp && cachedDb) {
     return {
       app: cachedApp,
       db: cachedDb,
       projectId: cachedProjectId,
       databaseId: cachedDatabaseId,
-      ready: Boolean(cachedApp && cachedDb),
+      ready: true,
+      error: null
+    };
+  }
+  const now = Date.now();
+  const currentEnvHash = crypto.createHash("sha256").update((process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim()).digest("hex");
+  if (initAttempted && cachedInitError && currentEnvHash === lastFailedEnvHash && now - lastFailedInitAt < 2e3) {
+    return {
+      app: null,
+      db: null,
+      projectId: cachedProjectId || appletConfig.projectId || null,
+      databaseId: cachedDatabaseId,
+      ready: false,
       error: cachedInitError
     };
   }
@@ -140,12 +154,15 @@ function getDurableFirebaseResources() {
   const parsed = parseServiceAccountFromEnv();
   if (!parsed.ok || !parsed.account) {
     cachedInitError = parsed.error || "FIREBASE_SERVICE_ACCOUNT_JSON is not configured.";
+    cachedDatabaseId = (process.env.FIRESTORE_DATABASE_ID || appletConfig.firestoreDatabaseId || "(default)").trim() || "(default)";
+    lastFailedInitAt = now;
+    lastFailedEnvHash = currentEnvHash;
     console.error(`[firebase-admin] ${cachedInitError}`);
     return {
       app: null,
       db: null,
       projectId: appletConfig.projectId || null,
-      databaseId: (process.env.FIRESTORE_DATABASE_ID || appletConfig.firestoreDatabaseId || "(default)").trim() || "(default)",
+      databaseId: cachedDatabaseId,
       ready: false,
       error: cachedInitError
     };
@@ -285,6 +302,7 @@ function toSafeFirestoreDocId(raw) {
 }
 var SERVER_COLLECTIONS = {
   stores: "serverStores",
+  secrets: "serverSecrets",
   paymentTransactions: "serverPaymentTransactions",
   webhookEvents: "serverWebhookEvents",
   webhookLogs: "serverWebhookLogs",
@@ -295,6 +313,8 @@ var SERVER_COLLECTIONS = {
   digitalDeliveries: "serverDigitalDeliveries",
   digitalDownloadEvents: "serverDigitalDownloadEvents",
   subscriptionProducts: "serverSubscriptionProducts",
+  subscriptionProductCosts: "subscriptionProductCosts",
+  publicSubscriptionProducts: "subscriptionProducts",
   subscriptionSuppliers: "serverSubscriptionSuppliers",
   customerSubscriptions: "serverCustomerSubscriptions",
   orders: "orders"
@@ -370,6 +390,95 @@ async function persistDurableStoreSnapshotNow(storeKey, payload) {
     return false;
   }
 }
+function getSecretEncryptionKeyCandidates() {
+  const keys = [];
+  const primary = (process.env.ADMIN_SECURITY_SECRET || "").trim();
+  if (primary.length >= 16 && !primary.startsWith("MY_")) {
+    keys.push(crypto.createHash("sha256").update(`ogs-server-secrets:${primary}`).digest());
+  }
+  const saJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (saJson.length >= 32 && !saJson.startsWith("MY_")) {
+    const derived = crypto.createHash("sha256").update(`ogs-server-secrets-sa:${saJson}`).digest();
+    if (!keys.some((k) => k.equals(derived))) {
+      keys.push(derived);
+    }
+  }
+  return keys;
+}
+function encryptServerSecretPayload(payload) {
+  const key = getSecretEncryptionKeyCandidates()[0];
+  if (!key) {
+    throw new Error(
+      "Missing persistent server secret key (configure ADMIN_SECURITY_SECRET or FIREBASE_SERVICE_ACCOUNT_JSON)."
+    );
+  }
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const plaintext = JSON.stringify(payload);
+  const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    v: 1,
+    alg: "aes-256-gcm",
+    ivHex: iv.toString("hex"),
+    tagHex: tag.toString("hex"),
+    ciphertextHex: ciphertext.toString("hex"),
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function decryptServerSecretPayload(envelope) {
+  const keys = getSecretEncryptionKeyCandidates();
+  if (!keys.length) return null;
+  for (const key of keys) {
+    try {
+      const iv = Buffer.from(envelope.ivHex, "hex");
+      const tag = Buffer.from(envelope.tagHex, "hex");
+      const ciphertext = Buffer.from(envelope.ciphertextHex, "hex");
+      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAuthTag(tag);
+      const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+      return JSON.parse(plaintext);
+    } catch {
+    }
+  }
+  return null;
+}
+async function saveEncryptedServerSecret(secretKey, payload) {
+  const { db } = getDurableFirebaseResources();
+  if (!db) return false;
+  if (Date.now() < durableWriteCooldownUntil) return false;
+  try {
+    const docId = toSafeFirestoreDocId(secretKey);
+    const envelope = encryptServerSecretPayload(payload);
+    await db.collection(SERVER_COLLECTIONS.secrets).doc(docId).set(envelope);
+    return true;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "unknown error";
+    recordDurableFailure(msg);
+    console.error(`[durable-firestore] Failed to save encrypted secret "${secretKey}": ${msg}`);
+    return false;
+  }
+}
+async function loadEncryptedServerSecret(secretKey) {
+  const { db } = getDurableFirebaseResources();
+  if (!db) return null;
+  const docId = toSafeFirestoreDocId(secretKey);
+  const snap = await db.collection(SERVER_COLLECTIONS.secrets).doc(docId).get();
+  if (snap.exists) {
+    const data = snap.data();
+    if (data && data.v === 1 && data.alg === "aes-256-gcm" && typeof data.ivHex === "string" && typeof data.tagHex === "string" && typeof data.ciphertextHex === "string") {
+      const decrypted = decryptServerSecretPayload(data);
+      if (decrypted !== null) return decrypted;
+      console.error(`[durable-firestore] Unable to decrypt serverSecrets/${docId} with current keys.`);
+      return null;
+    }
+  }
+  const legacy = await loadDurableStoreSnapshot(secretKey);
+  if (legacy !== null) {
+    return legacy;
+  }
+  return null;
+}
 async function setDurableDoc(collectionName, docId, data, merge = true) {
   const { db } = getDurableFirebaseResources();
   if (!db) return false;
@@ -382,6 +491,18 @@ async function setDurableDoc(collectionName, docId, data, merge = true) {
     recordDurableFailure(msg);
     console.error(`[durable-firestore] Failed writing ${collectionName}/${docId}: ${msg}`);
     return false;
+  }
+}
+async function getDurableCollectionDocs(collectionName, maxDocs = 500) {
+  const { db } = getDurableFirebaseResources();
+  if (!db) return null;
+  try {
+    const snap = await db.collection(collectionName).limit(maxDocs).get();
+    return snap.docs.map((d) => d.data());
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "unknown error";
+    console.error(`[durable-firestore] Failed reading ${collectionName}: ${msg}`);
+    return null;
   }
 }
 async function claimDurableWebhookEventKey(params) {
@@ -514,7 +635,8 @@ var CURRENCY_RATES = {
   GHS: { code: "GHS", symbol: "GH\u20B5", rateFromUsd: 15.4, country: "Ghana (Historical)", decimals: 2 }
 };
 var LEDGER_FILE = path2.join(os.tmpdir(), "ogs-market-payment-ledger-v1.json");
-var FALLBACK_SANDBOX_SECRET = process.env.PAYMENT_SANDBOX_SIGNING_SECRET || crypto2.createHash("sha256").update(process.env.FIREBASE_PROJECT_ID || "ogs-market-test-sandbox-key").digest("hex");
+var EPHEMERAL_DEV_SANDBOX_SECRET = crypto2.randomBytes(32).toString("hex");
+var FALLBACK_SANDBOX_SECRET = (process.env.PAYMENT_SANDBOX_SIGNING_SECRET || "").trim().length >= 16 ? (process.env.PAYMENT_SANDBOX_SIGNING_SECRET || "").trim() : EPHEMERAL_DEV_SANDBOX_SECRET;
 function getRawLedger() {
   try {
     if (fs2.existsSync(LEDGER_FILE)) {
@@ -3796,7 +3918,6 @@ var MARKET_LABELS = {
   US: "United States"
 };
 var SUPPLIER_LEDGER_FILE = path4.join(os3.tmpdir(), "ogs-market-supplier-ledger-v1.json");
-var SUPPLIER_SECRETS_FILE = path4.join(os3.tmpdir(), "ogs-market-supplier-secrets-v1.json");
 function isPrivateOrMetadataHost(hostname) {
   const h = hostname.toLowerCase();
   if (h === "localhost" || h === "127.0.0.1" || h === "0.0.0.0" || h === "::1" || h === "metadata.google.internal" || h.endsWith(".local") || h.endsWith(".internal")) {
@@ -3923,12 +4044,6 @@ function loadSupplierLedger() {
   };
 }
 function loadSecretsMap() {
-  try {
-    if (fs4.existsSync(SUPPLIER_SECRETS_FILE)) {
-      return JSON.parse(fs4.readFileSync(SUPPLIER_SECRETS_FILE, "utf8"));
-    }
-  } catch {
-  }
   const envSandboxKey = (process.env.SUPPLIER_SANDBOX_API_KEY || "").trim();
   const initial = {};
   if (envSandboxKey) {
@@ -3946,7 +4061,7 @@ registerDurableHydrator(async () => {
   if (snap && typeof snap === "object") {
     Object.assign(supplierLedger, snap);
   }
-  const secretSnap = await loadDurableStoreSnapshot("supplier_secrets");
+  const secretSnap = await loadEncryptedServerSecret("supplier_secrets");
   if (secretSnap && typeof secretSnap === "object") {
     Object.assign(supplierSecretsMap, secretSnap);
   }
@@ -3971,16 +4086,12 @@ function saveSupplierLedger() {
   }
 }
 function saveSecretsMap() {
-  try {
-    if (isDurableFirestoreReady()) {
-      scheduleDurableStoreSave("supplier_secrets", supplierSecretsMap);
-      return;
-    }
-    fs4.writeFileSync(SUPPLIER_SECRETS_FILE, JSON.stringify(supplierSecretsMap, null, 2), {
-      encoding: "utf8",
-      mode: 384
-    });
-  } catch {
+  if (isDurableFirestoreReady()) {
+    void saveEncryptedServerSecret("supplier_secrets", supplierSecretsMap);
+    return;
+  }
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    console.error("[suppliers] Cannot persist supplier secrets without configured Firestore & ADMIN_SECURITY_SECRET.");
   }
 }
 function maskKey(val) {
@@ -5089,8 +5200,6 @@ function getPublicSyncedCatalog() {
   const published = supplierLedger.imports.filter((p) => p.reviewStatus === "approved_published");
   const stockOverrides = supplierLedger.imports.filter((p) => p.reviewStatus === "approved_published").map((p) => ({
     productId: p.catalogProductId,
-    supplierId: p.supplierId,
-    supplierProductId: p.supplierProductId,
     title: p.title,
     division: "physical",
     category: p.category,
@@ -6418,9 +6527,16 @@ var STORE_FILE = path5.join(os4.tmpdir(), "ogs-market-digital-store-v1.json");
 var PRIVATE_VAULT_DIR = path5.resolve(os4.tmpdir(), "ogs-market-digital-vault");
 var EPHEMERAL_SIGNING_SECRET = crypto4.randomBytes(32).toString("hex");
 function getSigningSecret() {
-  const configured = (process.env.DIGITAL_DOWNLOAD_SIGNING_SECRET || "").trim();
+  const configured = (process.env.DIGITAL_DOWNLOAD_SIGNING_SECRET || process.env.ADMIN_SECURITY_SECRET || "").trim();
   if (configured && configured.length >= 16 && !configured.startsWith("MY_")) {
     return configured;
+  }
+  const saJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (saJson.length >= 32 && !saJson.startsWith("MY_")) {
+    return crypto4.createHash("sha256").update(`ogs-digital-sign:${saJson}`).digest("hex");
+  }
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    throw new Error("DIGITAL_DOWNLOAD_SIGNING_SECRET is required in production.");
   }
   return EPHEMERAL_SIGNING_SECRET;
 }
@@ -6684,7 +6800,6 @@ function getPublicDigitalCatalog() {
     brand: "OGS Originals",
     inventorySource: "owned",
     priceUsd: p.priceUsd,
-    costUsd: 0,
     markupLabel: "Owned Digital",
     rating: 4.9,
     reviewsCount: 12,
@@ -7487,7 +7602,6 @@ import fs6 from "node:fs";
 import os5 from "node:os";
 import path6 from "node:path";
 var STORE_FILE2 = path6.join(os5.tmpdir(), "ogs-market-subscriptions-store-v1.json");
-var SECRETS_FILE = path6.join(os5.tmpdir(), "ogs-market-sub-secrets-v1.json");
 var CANONICAL_SUBSCRIPTION_API_KEY_ENV = "SUBSCRIPTION_SUPPLIER_PARTNER_KEY";
 var LEGACY_SUBSCRIPTION_API_KEY_ENVS = [
   "SUBSCRIPTION_SUPPLIER_SANDBOX_KEY",
@@ -7515,28 +7629,7 @@ function resolveConfiguredSubscriptionApiKey() {
   }
   return { apiKey: "", configured: false, sourceEnvVar: null };
 }
-function loadSecretsMap2() {
-  try {
-    if (fs6.existsSync(SECRETS_FILE)) {
-      const parsed = JSON.parse(fs6.readFileSync(SECRETS_FILE, "utf8"));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const sanitized = {};
-        for (const [id, entry] of Object.entries(parsed)) {
-          if (!entry || typeof entry !== "object") continue;
-          sanitized[id] = {
-            apiKey: isUsableSecret(entry.apiKey) || void 0,
-            webhookSecret: isUsableSecret(entry.webhookSecret) || void 0,
-            updatedAt: typeof entry.updatedAt === "string" ? entry.updatedAt : (/* @__PURE__ */ new Date()).toISOString()
-          };
-        }
-        return sanitized;
-      }
-    }
-  } catch {
-  }
-  return {};
-}
-var secretsMap = loadSecretsMap2();
+var secretsMap = {};
 function getSupplierApiKey(supplierId) {
   const override = isUsableSecret(secretsMap[supplierId]?.apiKey);
   if (override) {
@@ -7554,13 +7647,12 @@ function resolveSubscriptionWebhookSecret(supplierId) {
   return isUsableSecret(process.env.SUBSCRIPTION_WEBHOOK_SECRET);
 }
 function saveSecretsMap2() {
-  try {
-    if (isDurableFirestoreReady()) {
-      scheduleDurableStoreSave("subscription_secrets", secretsMap);
-      return;
-    }
-    fs6.writeFileSync(SECRETS_FILE, JSON.stringify(secretsMap, null, 2), { encoding: "utf8", mode: 384 });
-  } catch {
+  if (isDurableFirestoreReady()) {
+    void saveEncryptedServerSecret("subscription_secrets", secretsMap);
+    return;
+  }
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    console.error("[subscriptions] Cannot persist subscription secrets without configured Firestore & ADMIN_SECURITY_SECRET.");
   }
 }
 function isSafeHttpsUrl(rawUrl) {
@@ -7820,13 +7912,76 @@ registerDurableHydrator(async () => {
     if (Array.isArray(snap.webhookLogs)) subStore.webhookLogs = snap.webhookLogs;
     if (Array.isArray(snap.auditLogs)) subStore.auditLogs = snap.auditLogs;
   }
-  const secretSnap = await loadDurableStoreSnapshot("subscription_secrets");
+  const secretSnap = await loadEncryptedServerSecret("subscription_secrets");
   if (secretSnap && typeof secretSnap === "object") {
     for (const [k, v] of Object.entries(secretSnap)) {
       if (v && typeof v === "object") secretsMap[k] = v;
     }
   }
+  const privateCostDocs = await getDurableCollectionDocs(SERVER_COLLECTIONS.subscriptionProductCosts, 500);
+  if (Array.isArray(privateCostDocs) && privateCostDocs.length > 0) {
+    const costById = new Map(privateCostDocs.map((c) => [c.productId || "", c]));
+    for (const prod of subStore.products) {
+      const priv = costById.get(prod.id);
+      if (!priv) continue;
+      if (typeof priv.supplierCostUsd === "number" && Number.isFinite(priv.supplierCostUsd) && priv.supplierCostUsd >= 0) {
+        prod.supplierCostUsd = Number(priv.supplierCostUsd.toFixed(2));
+        prod.estimatedProfitUsd = Number(
+          (typeof priv.estimatedProfitUsd === "number" && Number.isFinite(priv.estimatedProfitUsd) ? priv.estimatedProfitUsd : prod.sellingPriceUsd - prod.supplierCostUsd).toFixed(2)
+        );
+      }
+      if (typeof priv.supplierProductSku === "string" && priv.supplierProductSku.trim()) {
+        prod.supplierProductSku = priv.supplierProductSku.trim().slice(0, 64);
+      }
+    }
+  }
 });
+function toPublicSubscriptionFirestoreDoc(p) {
+  return {
+    id: p.id,
+    title: p.title,
+    brand: p.brand,
+    category: p.category,
+    description: p.description,
+    durationDays: p.durationDays,
+    durationLabel: p.durationLabel,
+    sellingPriceUsd: p.sellingPriceUsd,
+    renewalSupported: p.renewalSupported,
+    cancellationSupported: p.cancellationSupported,
+    availability: p.availability,
+    published: p.published,
+    authorisedResaleConfirmed: p.authorisedResaleConfirmed,
+    fulfilmentMethod: p.fulfilmentMethod,
+    termsSummary: p.termsSummary,
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt
+  };
+}
+function toPrivateSubscriptionCostDoc(p) {
+  return {
+    productId: p.id,
+    supplierId: p.supplierId,
+    supplierProductSku: p.supplierProductSku,
+    supplierCostUsd: Number(p.supplierCostUsd.toFixed(2)),
+    estimatedProfitUsd: Number(p.estimatedProfitUsd.toFixed(2)),
+    updatedAt: p.updatedAt
+  };
+}
+function persistSubscriptionProductSplit(product) {
+  if (!isDurableFirestoreReady()) return;
+  const publicDoc = toPublicSubscriptionFirestoreDoc(product);
+  const privateCostDoc = toPrivateSubscriptionCostDoc(product);
+  void setDurableDoc(
+    SERVER_COLLECTIONS.publicSubscriptionProducts,
+    product.id,
+    publicDoc
+  );
+  void setDurableDoc(
+    SERVER_COLLECTIONS.subscriptionProductCosts,
+    product.id,
+    privateCostDoc
+  );
+}
 function saveStore2() {
   try {
     if (subStore.records.length > 500) subStore.records.length = 500;
@@ -7903,7 +8058,6 @@ function getPublicSubscriptionCatalog() {
       inventorySource: sup?.isSandboxMock ? "sample" : "supplier",
       priceUsd: p.sellingPriceUsd,
       // Public-safe view: never expose wholesale supplier costs or internal margins
-      costUsd: 0,
       markupLabel: "Authorised",
       rating: 4.9,
       reviewsCount: 180,
@@ -8201,9 +8355,10 @@ function upsertSubscriptionProduct(params) {
       "SUB_PRODUCT_UPDATED",
       existing.id,
       "success",
-      `Updated "${existing.title}" ($${existing.sellingPriceUsd}, cost=$${existing.supplierCostUsd}, estProfit=$${existing.estimatedProfitUsd}, published=${existing.published}).`
+      `Updated "${existing.title}" (sell=$${existing.sellingPriceUsd}, private cost updated, published=${existing.published}).`
     );
     saveStore2();
+    persistSubscriptionProductSplit(existing);
     return { ok: true, product: existing };
   }
   const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "sub-plan";
@@ -8237,9 +8392,10 @@ function upsertSubscriptionProduct(params) {
     "SUB_PRODUCT_CREATED",
     record.id,
     "success",
-    `Created subscription "${record.title}" via ${supplier.name} ($${record.sellingPriceUsd}, est profit $${record.estimatedProfitUsd}).`
+    `Created subscription "${record.title}" via ${supplier.name} (sell=$${record.sellingPriceUsd}, private cost stored).`
   );
   saveStore2();
+  persistSubscriptionProductSplit(record);
   return { ok: true, product: record };
 }
 async function callSupplierAvailability(supplier, product) {
@@ -9398,11 +9554,46 @@ async function processSubscriptionSupplierWebhook(params) {
   saveStore2();
   return { statusCode: 200, ok: true, subscription: sub };
 }
+function toCustomerSubscriptionView(r) {
+  return {
+    subscriptionId: r.subscriptionId,
+    orderRef: r.orderRef,
+    txRef: r.txRef,
+    userId: r.userId,
+    customerName: r.customerName,
+    customerEmail: r.customerEmail,
+    productId: r.productId,
+    productTitle: r.productTitle,
+    category: r.category,
+    supplierName: r.supplierName,
+    fulfilmentMethod: r.fulfilmentMethod,
+    status: r.status,
+    sellingPriceUsd: r.sellingPriceUsd,
+    startDate: r.startDate,
+    expirationDate: r.expirationDate,
+    nextRenewalReminderDate: r.nextRenewalReminderDate,
+    renewalCount: r.renewalCount,
+    autoRenewAgreed: r.autoRenewAgreed,
+    renewalAgreementAt: r.renewalAgreementAt,
+    renewalAgreementText: r.renewalAgreementText,
+    renewalSupported: r.renewalSupported,
+    cancellationSupported: r.cancellationSupported,
+    supplierTxRef: r.supplierTxRef,
+    activationInstruction: r.activationInstruction,
+    activationMode: r.activationMode,
+    lastError: r.lastError,
+    cancelledAt: r.cancelledAt,
+    cancellationReason: r.cancellationReason,
+    notifications: r.notifications,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt
+  };
+}
 function getCustomerSubscriptions(params) {
   const emailLower = (params.email || "").toLowerCase();
   return subStore.records.filter(
     (r) => r.userId !== "guest" && r.userId === params.userId || Boolean(emailLower) && r.customerEmail.toLowerCase() === emailLower
-  );
+  ).map(toCustomerSubscriptionView);
 }
 function getSubscriptionAnalyticsSummary() {
   const totalSold = subStore.records.length;
@@ -9534,15 +9725,12 @@ function getSubscriptionHealthSummary() {
 
 // server/customerSecurity.ts
 import crypto7 from "node:crypto";
-import fs9 from "node:fs";
-import os8 from "node:os";
-import path9 from "node:path";
-
-// server/adminSecurity.ts
-import crypto6 from "node:crypto";
 import fs8 from "node:fs";
 import os7 from "node:os";
 import path8 from "node:path";
+
+// server/adminSecurity.ts
+import crypto6 from "node:crypto";
 
 // server/assistant.ts
 import fs7 from "node:fs";
@@ -10415,245 +10603,486 @@ async function decideSensitiveActionProposal(params) {
 }
 
 // server/adminSecurity.ts
-var SECURITY_STORE_FILE = path8.join(os7.tmpdir(), "ogs-market-admin-security-v1.json");
-var EPHEMERAL_PEPPER = crypto6.randomBytes(32).toString("hex");
-var EPHEMERAL_ENC_KEY = crypto6.randomBytes(32);
 var ADMIN_SESSION_COOKIE = "ogs_admin_sid";
 var ADMIN_DEVICE_COOKIE = "ogs_admin_device";
 var ADMIN_CSRF_HEADER = "x-ogs-csrf";
+var ADMIN_SECURITY_DOC_ID = "admin_security";
+var SUBCOL_SESSIONS = "sessions";
+var SUBCOL_TRUSTED_DEVICES = "trustedDevices";
+var SUBCOL_AUDIT_EVENTS = "auditEvents";
+var SUBCOL_PASSKEY_CHALLENGES = "passkeyChallenges";
+var SUBCOL_RATE_LIMITS = "rateLimits";
 var SESSION_IDLE_MS = 2 * 60 * 60 * 1e3;
 var SESSION_MAX_MS = 12 * 60 * 60 * 1e3;
+var SESSION_TOUCH_THROTTLE_MS = 5 * 60 * 1e3;
 var TRUSTED_DEVICE_MAX_MS = 30 * 24 * 60 * 60 * 1e3;
+var TRUSTED_DEVICE_TOUCH_THROTTLE_MS = 15 * 60 * 1e3;
 var STEP_UP_WINDOW_MS = 10 * 60 * 1e3;
-var FRESH_GOOGLE_AUTH_WINDOW_SEC = 5 * 60;
+var FRESH_GOOGLE_AUTH_WINDOW_SEC = 10 * 60;
 var CHALLENGE_TTL_MS = 5 * 60 * 1e3;
-var WEAK_PINS = /* @__PURE__ */ new Set([
-  "0000",
-  "1111",
-  "2222",
-  "3333",
-  "4444",
-  "5555",
-  "6666",
-  "7777",
-  "8888",
-  "9999",
-  "1234",
-  "4321",
-  "0123",
-  "3210",
-  "2580",
-  "0852",
-  "1212",
-  "1122",
-  "1004",
-  "2000"
-]);
-function getPinPepper() {
-  const configured = (process.env.ADMIN_PIN_PEPPER || "").trim();
-  if (configured.length >= 16 && !configured.startsWith("MY_")) {
-    return configured;
+var AdminStorageUnavailableError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.statusCode = 503;
+    this.code = "ADMIN_STORAGE_UNAVAILABLE";
+    this.name = "AdminStorageUnavailableError";
   }
-  const serverSecret = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
-  if (serverSecret.length >= 32 && !serverSecret.startsWith("MY_")) {
-    return crypto6.createHash("sha256").update(`ogs-pin-pepper:${serverSecret}`).digest("hex");
+};
+var AdminPinPepperMismatchError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.statusCode = 500;
+    this.code = "PIN_PEPPER_MISMATCH";
+    this.name = "AdminPinPepperMismatchError";
   }
-  return EPHEMERAL_PEPPER;
+};
+function isAdminStorageError(err) {
+  return err instanceof AdminStorageUnavailableError || typeof err === "object" && err !== null && "code" in err && err.code === "ADMIN_STORAGE_UNAVAILABLE";
 }
-function getEncryptionKey() {
-  const configured = (process.env.ADMIN_SECURITY_SECRET || process.env.ADMIN_PIN_PEPPER || "").trim();
-  if (configured.length >= 16 && !configured.startsWith("MY_")) {
-    return crypto6.createHash("sha256").update(`ogs-enc:${configured}`).digest();
-  }
-  const serverSecret = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
-  if (serverSecret.length >= 32 && !serverSecret.startsWith("MY_")) {
-    return crypto6.createHash("sha256").update(`ogs-enc-sa:${serverSecret}`).digest();
-  }
-  return EPHEMERAL_ENC_KEY;
-}
-var pendingChallenges = /* @__PURE__ */ new Map();
-function defaultStore() {
+function defaultCoreDoc() {
   return {
     version: 1,
     pinRate: { failedAttempts: 0 },
+    pinRatesByUid: {},
     totpEnabled: false,
     recoveryCodeHashes: [],
-    passkeys: [],
-    trustedDevices: [],
-    sessions: [],
-    auditEvents: []
+    passkeys: []
   };
 }
-function loadStore4() {
-  try {
-    if (fs8.existsSync(SECURITY_STORE_FILE)) {
-      const parsed = JSON.parse(fs8.readFileSync(SECURITY_STORE_FILE, "utf8"));
-      return {
-        ...defaultStore(),
-        ...parsed,
-        pinRate: parsed.pinRate || { failedAttempts: 0 },
-        recoveryCodeHashes: Array.isArray(parsed.recoveryCodeHashes) ? parsed.recoveryCodeHashes : [],
-        passkeys: Array.isArray(parsed.passkeys) ? parsed.passkeys : [],
-        trustedDevices: Array.isArray(parsed.trustedDevices) ? parsed.trustedDevices : [],
-        sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
-        auditEvents: Array.isArray(parsed.auditEvents) ? parsed.auditEvents : []
-      };
-    }
-  } catch {
-  }
-  return defaultStore();
+function normalizeCoreDoc(raw) {
+  const base = defaultCoreDoc();
+  if (!raw || typeof raw !== "object") return base;
+  const parsed = raw;
+  return {
+    ...base,
+    ...parsed,
+    version: 1,
+    pinRate: parsed.pinRate && typeof parsed.pinRate === "object" ? {
+      failedAttempts: Number(parsed.pinRate.failedAttempts || 0),
+      ...parsed.pinRate.lastFailedAt ? { lastFailedAt: String(parsed.pinRate.lastFailedAt) } : {},
+      ...parsed.pinRate.lockedUntil ? { lockedUntil: String(parsed.pinRate.lockedUntil) } : {},
+      ...parsed.pinRate.nextAllowedAt ? { nextAllowedAt: String(parsed.pinRate.nextAllowedAt) } : {}
+    } : { failedAttempts: 0 },
+    pinRatesByUid: parsed.pinRatesByUid && typeof parsed.pinRatesByUid === "object" ? { ...parsed.pinRatesByUid } : {},
+    totpEnabled: Boolean(parsed.totpEnabled),
+    recoveryCodeHashes: Array.isArray(parsed.recoveryCodeHashes) ? [...parsed.recoveryCodeHashes] : [],
+    passkeys: Array.isArray(parsed.passkeys) ? [...parsed.passkeys] : [],
+    ...Array.isArray(parsed.trustedDevices) ? { trustedDevices: [...parsed.trustedDevices] } : {},
+    ...Array.isArray(parsed.sessions) ? { sessions: [...parsed.sessions] } : {},
+    ...Array.isArray(parsed.auditEvents) ? { auditEvents: [...parsed.auditEvents] } : {}
+  };
 }
-var secStore = loadStore4();
-registerDurableHydrator(async () => {
-  const snap = await loadDurableStoreSnapshot("admin_security");
-  if (!snap || typeof snap !== "object") return;
-  Object.assign(secStore, snap);
-});
-function saveStore4() {
-  try {
-    if (secStore.auditEvents.length > 300) secStore.auditEvents.length = 300;
-    if (secStore.sessions.length > 60) secStore.sessions.length = 60;
-    if (secStore.trustedDevices.length > 40) secStore.trustedDevices.length = 40;
-    if (isDurableFirestoreReady()) {
-      scheduleDurableStoreSave("admin_security", secStore);
-      return;
+function stripUndefinedDeep(value) {
+  if (value === null || value === void 0) return value;
+  if (Array.isArray(value)) return value.map((v) => stripUndefinedDeep(v));
+  if (typeof value === "object" && !(value instanceof Date)) {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== void 0) out[k] = stripUndefinedDeep(v);
     }
-    fs8.writeFileSync(SECURITY_STORE_FILE, JSON.stringify(secStore, null, 2), {
-      encoding: "utf8",
-      mode: 384
-    });
-  } catch {
+    return out;
   }
+  return value;
 }
+function getRequiredFirestore() {
+  const res = getDurableFirebaseResources();
+  if (!res.ready || !res.db) {
+    throw new AdminStorageUnavailableError(
+      res.error || "Firestore Admin SDK is unavailable (check FIREBASE_SERVICE_ACCOUNT_JSON). Super Admin authentication fails closed."
+    );
+  }
+  return res.db;
+}
+function wrapFirestoreError(err, context) {
+  if (err instanceof AdminStorageUnavailableError || err instanceof AdminPinPepperMismatchError) {
+    throw err;
+  }
+  const msg = err instanceof Error ? err.message : "unknown Firestore error";
+  console.error(`[admin-security] Firestore ${context} failed: ${msg}`);
+  throw new AdminStorageUnavailableError(
+    `Administrator security storage unavailable during ${context}. Please verify Firestore connectivity and permissions.`
+  );
+}
+function createFirestoreAdminSecurityAdapter() {
+  const coreRef = (db) => db.collection(SERVER_COLLECTIONS.stores).doc(ADMIN_SECURITY_DOC_ID);
+  const sessionsCol = (db) => coreRef(db).collection(SUBCOL_SESSIONS);
+  const devicesCol = (db) => coreRef(db).collection(SUBCOL_TRUSTED_DEVICES);
+  const auditCol = (db) => coreRef(db).collection(SUBCOL_AUDIT_EVENTS);
+  const challengesCol = (db) => coreRef(db).collection(SUBCOL_PASSKEY_CHALLENGES);
+  const rateLimitsCol = (db) => coreRef(db).collection(SUBCOL_RATE_LIMITS);
+  const readCorePayload = (data) => {
+    if (!data || typeof data !== "object") {
+      throw new AdminStorageUnavailableError(
+        "Existing administrator security document could not be safely parsed. Refusing to treat it as unregistered or overwrite it."
+      );
+    }
+    let rawPayload = data.payload !== void 0 ? data.payload : data;
+    if (typeof rawPayload === "string") {
+      try {
+        rawPayload = JSON.parse(rawPayload);
+      } catch {
+        throw new AdminStorageUnavailableError(
+          "Existing administrator security payload is unreadable JSON. Refusing to reset or overwrite stored credentials."
+        );
+      }
+    }
+    if (!rawPayload || typeof rawPayload !== "object" || Array.isArray(rawPayload)) {
+      throw new AdminStorageUnavailableError(
+        "Existing administrator security document has an invalid format. Refusing to treat it as unregistered or overwrite it."
+      );
+    }
+    return normalizeCoreDoc(rawPayload);
+  };
+  return {
+    async getCore() {
+      try {
+        const db = getRequiredFirestore();
+        const snap = await coreRef(db).get();
+        if (!snap.exists) return defaultCoreDoc();
+        return readCorePayload(snap.data());
+      } catch (err) {
+        return wrapFirestoreError(err, "read");
+      }
+    },
+    async runCoreTransaction(mutator) {
+      try {
+        const db = getRequiredFirestore();
+        const ref = coreRef(db);
+        return await db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          const current = snap.exists ? readCorePayload(snap.data()) : defaultCoreDoc();
+          const outcome = await mutator(current);
+          if (outcome.next) {
+            tx.set(ref, {
+              storeKey: ADMIN_SECURITY_DOC_ID,
+              payload: stripUndefinedDeep(outcome.next),
+              updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+            });
+          }
+          return outcome.result;
+        });
+      } catch (err) {
+        return wrapFirestoreError(err, "transaction");
+      }
+    },
+    async getSession(tokenHash) {
+      try {
+        const db = getRequiredFirestore();
+        const snap = await sessionsCol(db).doc(tokenHash).get();
+        if (snap.exists) {
+          return snap.data();
+        }
+        const coreSnap = await coreRef(db).get();
+        if (!coreSnap.exists) return null;
+        const core = readCorePayload(coreSnap.data());
+        return core.sessions?.find((s) => s.tokenHash === tokenHash) || null;
+      } catch (err) {
+        return wrapFirestoreError(err, "session read");
+      }
+    },
+    async saveSession(session) {
+      try {
+        const db = getRequiredFirestore();
+        await sessionsCol(db).doc(session.tokenHash).set(stripUndefinedDeep(session));
+      } catch (err) {
+        wrapFirestoreError(err, "session save");
+      }
+    },
+    async listSessions() {
+      try {
+        const db = getRequiredFirestore();
+        const [subSnap, coreSnap] = await Promise.all([
+          sessionsCol(db).limit(200).get(),
+          coreRef(db).get()
+        ]);
+        const byHash = /* @__PURE__ */ new Map();
+        if (coreSnap.exists) {
+          const core = readCorePayload(coreSnap.data());
+          for (const s of core.sessions || []) {
+            if (s?.tokenHash) byHash.set(s.tokenHash, s);
+          }
+        }
+        for (const doc of subSnap.docs) {
+          const s = doc.data();
+          if (s?.tokenHash) byHash.set(s.tokenHash, s);
+        }
+        return Array.from(byHash.values()).sort(
+          (a, b) => Date.parse(b.createdAt || "") - Date.parse(a.createdAt || "")
+        );
+      } catch (err) {
+        return wrapFirestoreError(err, "session list");
+      }
+    },
+    async revokeSessionByTokenHash(tokenHash, reason, revokedAt) {
+      try {
+        const db = getRequiredFirestore();
+        const sRef = sessionsCol(db).doc(tokenHash);
+        const sSnap = await sRef.get();
+        if (sSnap.exists) {
+          const session = sSnap.data();
+          if (!session.revoked) {
+            const updated = { ...session, revoked: true, revokedAt, revokedReason: reason };
+            await sRef.set(stripUndefinedDeep(updated));
+            return updated;
+          }
+          return null;
+        }
+        return await this.runCoreTransaction((current) => {
+          const list = current.sessions ? [...current.sessions] : [];
+          const idx = list.findIndex((s) => s.tokenHash === tokenHash && !s.revoked);
+          if (idx < 0) return { result: null };
+          const updated = { ...list[idx], revoked: true, revokedAt, revokedReason: reason };
+          list[idx] = updated;
+          return { next: { ...current, sessions: list }, result: updated };
+        });
+      } catch (err) {
+        return wrapFirestoreError(err, "session revoke");
+      }
+    },
+    async revokeSessionsByDeviceId(deviceId, reason, revokedAt) {
+      try {
+        const db = getRequiredFirestore();
+        let count = 0;
+        const subSnap = await sessionsCol(db).where("deviceId", "==", deviceId).get();
+        const batch = db.batch();
+        for (const doc of subSnap.docs) {
+          const s = doc.data();
+          if (!s.revoked) {
+            batch.set(doc.ref, stripUndefinedDeep({ ...s, revoked: true, revokedAt, revokedReason: reason }));
+            count += 1;
+          }
+        }
+        if (count > 0) await batch.commit();
+        const legacyRevoked = await this.runCoreTransaction((current) => {
+          if (!Array.isArray(current.sessions) || current.sessions.length === 0) return { result: 0 };
+          let lc = 0;
+          const nextSessions = current.sessions.map((s) => {
+            if (s.deviceId === deviceId && !s.revoked) {
+              lc += 1;
+              return { ...s, revoked: true, revokedAt, revokedReason: reason };
+            }
+            return s;
+          });
+          return lc > 0 ? { next: { ...current, sessions: nextSessions }, result: lc } : { result: 0 };
+        });
+        return count + legacyRevoked;
+      } catch (err) {
+        return wrapFirestoreError(err, "device session revoke");
+      }
+    },
+    async revokeAllSessions(reason, revokedAt) {
+      try {
+        const db = getRequiredFirestore();
+        let count = 0;
+        const subSnap = await sessionsCol(db).where("revoked", "==", false).limit(400).get();
+        const batch = db.batch();
+        for (const doc of subSnap.docs) {
+          const s = doc.data();
+          batch.set(doc.ref, stripUndefinedDeep({ ...s, revoked: true, revokedAt, revokedReason: reason }));
+          count += 1;
+        }
+        if (count > 0) await batch.commit();
+        const legacyRevoked = await this.runCoreTransaction((current) => {
+          if (!Array.isArray(current.sessions) || current.sessions.length === 0) return { result: 0 };
+          let lc = 0;
+          const nextSessions = current.sessions.map((s) => {
+            if (!s.revoked) {
+              lc += 1;
+              return { ...s, revoked: true, revokedAt, revokedReason: reason };
+            }
+            return s;
+          });
+          return lc > 0 ? { next: { ...current, sessions: nextSessions }, result: lc } : { result: 0 };
+        });
+        return count + legacyRevoked;
+      } catch (err) {
+        return wrapFirestoreError(err, "revoke all sessions");
+      }
+    },
+    async getTrustedDeviceByTokenHash(tokenHash) {
+      try {
+        const db = getRequiredFirestore();
+        const snap = await devicesCol(db).doc(tokenHash).get();
+        if (snap.exists) {
+          return snap.data();
+        }
+        const coreSnap = await coreRef(db).get();
+        if (!coreSnap.exists) return null;
+        const core = readCorePayload(coreSnap.data());
+        return core.trustedDevices?.find((d) => d.tokenHash === tokenHash) || null;
+      } catch (err) {
+        return wrapFirestoreError(err, "trusted device read");
+      }
+    },
+    async getTrustedDeviceById(deviceId) {
+      try {
+        const db = getRequiredFirestore();
+        const qSnap = await devicesCol(db).where("id", "==", deviceId).limit(1).get();
+        if (!qSnap.empty) {
+          return qSnap.docs[0].data();
+        }
+        const coreSnap = await coreRef(db).get();
+        if (!coreSnap.exists) return null;
+        const core = readCorePayload(coreSnap.data());
+        return core.trustedDevices?.find((d) => d.id === deviceId) || null;
+      } catch (err) {
+        return wrapFirestoreError(err, "trusted device lookup");
+      }
+    },
+    async saveTrustedDevice(device) {
+      try {
+        const db = getRequiredFirestore();
+        await devicesCol(db).doc(device.tokenHash).set(stripUndefinedDeep(device));
+      } catch (err) {
+        wrapFirestoreError(err, "trusted device save");
+      }
+    },
+    async listTrustedDevices() {
+      try {
+        const db = getRequiredFirestore();
+        const [subSnap, coreSnap] = await Promise.all([
+          devicesCol(db).limit(200).get(),
+          coreRef(db).get()
+        ]);
+        const byHash = /* @__PURE__ */ new Map();
+        if (coreSnap.exists) {
+          const core = readCorePayload(coreSnap.data());
+          for (const d of core.trustedDevices || []) {
+            if (d?.tokenHash) byHash.set(d.tokenHash, d);
+          }
+        }
+        for (const doc of subSnap.docs) {
+          const d = doc.data();
+          if (d?.tokenHash) byHash.set(d.tokenHash, d);
+        }
+        return Array.from(byHash.values()).sort(
+          (a, b) => Date.parse(b.createdAt || "") - Date.parse(a.createdAt || "")
+        );
+      } catch (err) {
+        return wrapFirestoreError(err, "trusted device list");
+      }
+    },
+    async revokeAllTrustedDevices(revokedAt) {
+      try {
+        const db = getRequiredFirestore();
+        let count = 0;
+        const subSnap = await devicesCol(db).where("revoked", "==", false).limit(400).get();
+        const batch = db.batch();
+        for (const doc of subSnap.docs) {
+          const d = doc.data();
+          batch.set(doc.ref, stripUndefinedDeep({ ...d, revoked: true, revokedAt }));
+          count += 1;
+        }
+        if (count > 0) await batch.commit();
+        const legacyCount = await this.runCoreTransaction((current) => {
+          if (!Array.isArray(current.trustedDevices) || current.trustedDevices.length === 0) return { result: 0 };
+          let lc = 0;
+          const nextDevices = current.trustedDevices.map((d) => {
+            if (!d.revoked) {
+              lc += 1;
+              return { ...d, revoked: true, revokedAt };
+            }
+            return d;
+          });
+          return lc > 0 ? { next: { ...current, trustedDevices: nextDevices }, result: lc } : { result: 0 };
+        });
+        return count + legacyCount;
+      } catch (err) {
+        return wrapFirestoreError(err, "revoke all trusted devices");
+      }
+    },
+    async appendAuditEvent(event) {
+      try {
+        const db = getRequiredFirestore();
+        await auditCol(db).doc(event.id).set(stripUndefinedDeep(event));
+      } catch (err) {
+        wrapFirestoreError(err, "audit event write");
+      }
+    },
+    async listAuditEvents(limit) {
+      try {
+        const db = getRequiredFirestore();
+        const safeLimit = Math.max(1, Math.min(limit, 200));
+        const subSnap = await auditCol(db).orderBy("timestamp", "desc").limit(safeLimit).get();
+        const events = subSnap.docs.map((d) => d.data());
+        if (events.length < safeLimit) {
+          const coreSnap = await coreRef(db).get();
+          if (coreSnap.exists) {
+            const core = readCorePayload(coreSnap.data());
+            const seen = new Set(events.map((e) => e.id));
+            for (const le of core.auditEvents || []) {
+              if (le?.id && !seen.has(le.id)) {
+                events.push(le);
+                seen.add(le.id);
+              }
+            }
+          }
+        }
+        return events.sort((a, b) => Date.parse(b.timestamp || "") - Date.parse(a.timestamp || "")).slice(0, safeLimit);
+      } catch (err) {
+        return wrapFirestoreError(err, "audit event read");
+      }
+    },
+    async savePasskeyChallenge(challenge) {
+      try {
+        const db = getRequiredFirestore();
+        await challengesCol(db).doc(challenge.id).set(stripUndefinedDeep(challenge));
+      } catch (err) {
+        wrapFirestoreError(err, "passkey challenge write");
+      }
+    },
+    async consumePasskeyChallenge(challengeId, uid, purpose) {
+      try {
+        const db = getRequiredFirestore();
+        const ref = challengesCol(db).doc(challengeId);
+        return await db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists) return null;
+          const rec = snap.data();
+          tx.delete(ref);
+          if (rec.expiresAt < Date.now() || rec.uid !== uid || rec.purpose !== purpose) {
+            return null;
+          }
+          return rec;
+        });
+      } catch (err) {
+        return wrapFirestoreError(err, "passkey challenge consume");
+      }
+    },
+    async checkAndIncrementRateLimit(bucketHash, maxRequests, windowMs) {
+      try {
+        const db = getRequiredFirestore();
+        const ref = rateLimitsCol(db).doc(bucketHash);
+        const now = Date.now();
+        return await db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          const entry = snap.exists ? snap.data() : null;
+          if (!entry || entry.resetAt <= now) {
+            tx.set(ref, { count: 1, resetAt: now + windowMs });
+            return { allowed: true, retryAfterSeconds: 0 };
+          }
+          if (entry.count >= maxRequests) {
+            return {
+              allowed: false,
+              retryAfterSeconds: Math.max(1, Math.ceil((entry.resetAt - now) / 1e3))
+            };
+          }
+          tx.set(ref, { count: entry.count + 1, resetAt: entry.resetAt });
+          return { allowed: true, retryAfterSeconds: 0 };
+        });
+      } catch (err) {
+        return wrapFirestoreError(err, "rate limit update");
+      }
+    }
+  };
+}
+var activeStorageAdapter = createFirestoreAdminSecurityAdapter();
+function getStorage() {
+  return activeStorageAdapter;
+}
+var recentAuditRingCache = [];
 function sha256Hex(value) {
   return crypto6.createHash("sha256").update(value).digest("hex");
-}
-function pepperSecretInput(raw) {
-  return crypto6.createHmac("sha256", getPinPepper()).update(raw).digest("hex");
-}
-function pepperTag() {
-  return crypto6.createHash("sha256").update(getPinPepper()).digest("hex").slice(0, 10);
-}
-function deriveScryptVerifier(rawValue) {
-  const saltHex = crypto6.randomBytes(16).toString("hex");
-  const peppered = pepperSecretInput(rawValue);
-  const hashBuf = crypto6.scryptSync(peppered, Buffer.from(saltHex, "hex"), 32, {
-    N: 16384,
-    r: 8,
-    p: 1
-  });
-  return {
-    saltHex,
-    hashHex: hashBuf.toString("hex"),
-    pepperTag: pepperTag(),
-    createdAt: (/* @__PURE__ */ new Date()).toISOString()
-  };
-}
-function verifyScryptVerifier(rawValue, verifier) {
-  try {
-    const peppered = pepperSecretInput(rawValue);
-    const derived = crypto6.scryptSync(peppered, Buffer.from(verifier.saltHex, "hex"), 32, {
-      N: 16384,
-      r: 8,
-      p: 1
-    });
-    const expected = Buffer.from(verifier.hashHex, "hex");
-    if (derived.length !== expected.length) return false;
-    return crypto6.timingSafeEqual(derived, expected);
-  } catch {
-    return false;
-  }
-}
-function encryptSecret(plaintext) {
-  const iv = crypto6.randomBytes(12);
-  const cipher = crypto6.createCipheriv("aes-256-gcm", getEncryptionKey(), iv);
-  const enc = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
-  return {
-    ivHex: iv.toString("hex"),
-    authTagHex: cipher.getAuthTag().toString("hex"),
-    ciphertextHex: enc.toString("hex")
-  };
-}
-function decryptSecret(enc) {
-  try {
-    const decipher = crypto6.createDecipheriv(
-      "aes-256-gcm",
-      getEncryptionKey(),
-      Buffer.from(enc.ivHex, "hex")
-    );
-    decipher.setAuthTag(Buffer.from(enc.authTagHex, "hex"));
-    const dec = Buffer.concat([
-      decipher.update(Buffer.from(enc.ciphertextHex, "hex")),
-      decipher.final()
-    ]);
-    return dec.toString("utf8");
-  } catch {
-    return null;
-  }
-}
-var BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-function base32Encode(buf) {
-  let bits = 0;
-  let value = 0;
-  let output = "";
-  for (const byte of buf) {
-    value = value << 8 | byte;
-    bits += 8;
-    while (bits >= 5) {
-      output += BASE32_ALPHABET[value >>> bits - 5 & 31];
-      bits -= 5;
-    }
-  }
-  if (bits > 0) {
-    output += BASE32_ALPHABET[value << 5 - bits & 31];
-  }
-  return output;
-}
-function base32Decode(input) {
-  const clean = input.toUpperCase().replace(/[^A-Z2-7]/g, "");
-  let bits = 0;
-  let value = 0;
-  const out = [];
-  for (const char of clean) {
-    const idx = BASE32_ALPHABET.indexOf(char);
-    if (idx === -1) continue;
-    value = value << 5 | idx;
-    bits += 5;
-    if (bits >= 8) {
-      out.push(value >>> bits - 8 & 255);
-      bits -= 8;
-    }
-  }
-  return Buffer.from(out);
-}
-function computeTotpCode(secretBase32, stepCounter) {
-  const key = base32Decode(secretBase32);
-  const counterBuf = Buffer.alloc(8);
-  let counter = stepCounter;
-  for (let i = 7; i >= 0; i--) {
-    counterBuf[i] = counter & 255;
-    counter = Math.floor(counter / 256);
-  }
-  const hmac = crypto6.createHmac("sha1", key).update(counterBuf).digest();
-  const offset = hmac[hmac.length - 1] & 15;
-  const codeInt = (hmac[offset] & 127) << 24 | (hmac[offset + 1] & 255) << 16 | (hmac[offset + 2] & 255) << 8 | hmac[offset + 3] & 255;
-  return String(codeInt % 1e6).padStart(6, "0");
-}
-function verifyTotpCode(secretBase32, submittedCode, lastUsedStep) {
-  const clean = submittedCode.replace(/\s+/g, "");
-  if (!/^\d{6}$/.test(clean)) return { valid: false };
-  const currentStep = Math.floor(Date.now() / 3e4);
-  for (const delta of [0, -1, 1]) {
-    const step = currentStep + delta;
-    if (typeof lastUsedStep === "number" && step <= lastUsedStep) continue;
-    const expected = computeTotpCode(secretBase32, step);
-    const a = Buffer.from(clean);
-    const b = Buffer.from(expected);
-    if (a.length === b.length && crypto6.timingSafeEqual(a, b)) {
-      return { valid: true, step };
-    }
-  }
-  return { valid: false };
 }
 function parseCookies(req) {
   const header = req.headers.cookie || "";
@@ -10679,6 +11108,12 @@ function isHttpsRequest(req) {
   if (!host.startsWith("127.0.0.1") && !host.startsWith("localhost")) return true;
   return false;
 }
+function isCrossSiteIframeContext(req) {
+  const secFetchDest = String(req.headers["sec-fetch-dest"] || "").toLowerCase();
+  const secFetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").toLowerCase();
+  return secFetchDest === "iframe" || secFetchSite === "cross-site" || host.includes(".run.app");
+}
 function setHardenedCookie(req, res, name, value, maxAgeSec) {
   const secure = isHttpsRequest(req);
   const parts = [
@@ -10688,7 +11123,11 @@ function setHardenedCookie(req, res, name, value, maxAgeSec) {
     `Max-Age=${Math.max(0, Math.floor(maxAgeSec))}`
   ];
   if (secure) {
-    parts.push("Secure", "SameSite=None", "Partitioned");
+    if (isCrossSiteIframeContext(req)) {
+      parts.push("Secure", "SameSite=None", "Partitioned");
+    } else {
+      parts.push("Secure", "SameSite=Lax");
+    }
   } else {
     parts.push("SameSite=Lax");
   }
@@ -10700,7 +11139,7 @@ function clearHardenedCookie(req, res, name) {
   setHardenedCookie(req, res, name, "", 0);
 }
 function maskClientIp(req) {
-  const raw = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
+  const raw = String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
   if (raw.includes(".")) {
     const parts = raw.split(".");
     if (parts.length === 4) return `${parts[0]}.${parts[1]}.${parts[2]}.x`;
@@ -10784,9 +11223,9 @@ function validateCsrfRequest(req, session) {
   }
   return false;
 }
-function recordSecurityAudit(params) {
-  const event = {
-    id: `SEC-${Date.now().toString(36).toUpperCase()}-${crypto6.randomBytes(2).toString("hex")}`,
+function buildAuditEvent(params) {
+  return {
+    id: `SEC-${Date.now().toString(36).toUpperCase()}-${crypto6.randomBytes(3).toString("hex")}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     eventType: params.eventType,
     severity: params.severity,
@@ -10794,8 +11233,16 @@ function recordSecurityAudit(params) {
     ipMasked: params.req ? maskClientIp(params.req) : "server",
     detail: params.detail.slice(0, 280)
   };
-  secStore.auditEvents.unshift(event);
-  saveStore4();
+}
+function pushAuditRingCache(event) {
+  recentAuditRingCache.unshift(event);
+  if (recentAuditRingCache.length > 100) {
+    recentAuditRingCache.length = 100;
+  }
+}
+async function recordSecurityAuditAsync(params) {
+  const event = buildAuditEvent(params);
+  pushAuditRingCache(event);
   if (params.alertAdminCentre || params.severity === "high" || params.severity === "critical") {
     addOrSyncAdminNotification({
       sourceKey: `security:${event.id}`,
@@ -10805,16 +11252,29 @@ function recordSecurityAudit(params) {
       message: `${event.detail} (Actor: ${event.actorEmail}, IP: ${event.ipMasked})`
     });
   }
+  try {
+    await getStorage().appendAuditEvent(event);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "unknown error";
+    console.error(`[admin-security] Audit write failed (${event.eventType}): ${msg}`);
+  }
+}
+function recordSecurityAudit(params) {
+  void recordSecurityAuditAsync(params);
+}
+async function getAdminSecurityAuditEventsAsync(limit = 60) {
+  return getStorage().listAuditEvents(limit);
 }
 function getAdminSecurityAuditEvents(limit = 60) {
-  return secStore.auditEvents.slice(0, limit);
+  return recentAuditRingCache.slice(0, limit);
 }
 function evaluateSuperAdminIdentity(decoded, configuredSuperAdminEmail) {
   const emailVerified = Boolean(decoded.email_verified);
   const tokenEmail = (decoded.email || "").trim().toLowerCase();
   const targetEmail = (configuredSuperAdminEmail || "").trim().toLowerCase();
   const hasSuperClaim = decoded.superAdmin === true || decoded.role === "super_admin";
-  if (!emailVerified) {
+  const signInProvider = decoded.firebase?.sign_in_provider;
+  if (!emailVerified || signInProvider && signInProvider !== "google.com") {
     return { authorized: false, source: "denied", claimsPresent: hasSuperClaim };
   }
   if (hasSuperClaim) {
@@ -10831,546 +11291,15 @@ function isFreshGoogleAuth(decoded) {
   const ageSec = Math.floor(Date.now() / 1e3) - authTime;
   return ageSec >= 0 && ageSec <= FRESH_GOOGLE_AUTH_WINDOW_SEC;
 }
-function isPinConfigured() {
-  return Boolean(secStore.pinVerifier);
-}
-function isTotpEnabled() {
-  return Boolean(secStore.totpEnabled && secStore.totpSecret);
-}
-function getPinLockoutStatus() {
-  const now = Date.now();
-  const lockedUntilMs = secStore.pinRate.lockedUntil ? Date.parse(secStore.pinRate.lockedUntil) : 0;
-  const nextAllowedMs = secStore.pinRate.nextAllowedAt ? Date.parse(secStore.pinRate.nextAllowedAt) : 0;
-  const blockUntil = Math.max(lockedUntilMs, nextAllowedMs);
-  if (blockUntil > now) {
-    return {
-      locked: true,
-      retryAfterSeconds: Math.ceil((blockUntil - now) / 1e3),
-      failedAttempts: secStore.pinRate.failedAttempts
-    };
-  }
-  return {
-    locked: false,
-    retryAfterSeconds: 0,
-    failedAttempts: secStore.pinRate.failedAttempts
-  };
-}
-function registerPinFailure(actorEmail, req) {
-  secStore.pinRate.failedAttempts += 1;
-  const n = secStore.pinRate.failedAttempts;
-  const now = Date.now();
-  secStore.pinRate.lastFailedAt = new Date(now).toISOString();
-  let delaySec = 0;
-  let lockedOut = false;
-  if (n >= 10) {
-    delaySec = 60 * 60;
-    lockedOut = true;
-    secStore.pinRate.lockedUntil = new Date(now + delaySec * 1e3).toISOString();
-  } else if (n >= 8) {
-    delaySec = 15 * 60;
-    lockedOut = true;
-    secStore.pinRate.lockedUntil = new Date(now + delaySec * 1e3).toISOString();
-  } else if (n >= 5) {
-    delaySec = 2 * 60;
-    lockedOut = true;
-    secStore.pinRate.lockedUntil = new Date(now + delaySec * 1e3).toISOString();
-  } else if (n >= 3) {
-    delaySec = Math.pow(2, n - 2) * 5;
-    secStore.pinRate.nextAllowedAt = new Date(now + delaySec * 1e3).toISOString();
-  }
-  saveStore4();
-  recordSecurityAudit({
-    eventType: lockedOut ? "pin_locked_out" : "pin_failed",
-    severity: lockedOut ? "critical" : n >= 3 ? "high" : "warning",
-    actorEmail,
-    req,
-    detail: lockedOut ? `Super Admin PIN locked out for ${delaySec}s after ${n} consecutive failed attempts.` : `Failed Super Admin PIN attempt #${n}${delaySec > 0 ? ` (next attempt delayed ${delaySec}s)` : ""}.`,
-    alertAdminCentre: n >= 3 || lockedOut
-  });
-  return { retryAfterSeconds: delaySec, lockedOut, failedAttempts: n };
-}
-function clearPinFailures() {
-  secStore.pinRate = { failedAttempts: 0 };
-  saveStore4();
-}
-function validateNewFourDigitPin(pin) {
-  const clean = String(pin || "").trim();
-  if (!/^\d{4}$/.test(clean)) {
-    return { ok: false, error: "PIN must be exactly 4 numeric digits (0-9)." };
-  }
-  if (WEAK_PINS.has(clean)) {
-    return { ok: false, error: "Please choose a stronger 4-digit PIN (avoid repeated or sequential digits like 0000 or 1234)." };
-  }
-  return { ok: true, pin: clean };
-}
-function setupInitialAdminPin(params) {
-  if (secStore.pinVerifier) {
-    return {
-      ok: false,
-      statusCode: 409,
-      error: "A Super Admin PIN is already configured. Use the secure PIN Reset flow to change it."
-    };
-  }
-  if (!isFreshGoogleAuth(params.decoded)) {
-    return {
-      ok: false,
-      statusCode: 403,
-      code: "REAUTH_REQUIRED",
-      error: "Fresh Google authentication (within 5 minutes) is required to create your Super Admin PIN."
-    };
-  }
-  if (params.pin !== params.confirmPin) {
-    return { ok: false, statusCode: 400, error: "PIN confirmation does not match." };
-  }
-  const check = validateNewFourDigitPin(params.pin);
-  if (!check.ok) {
-    return { ok: false, statusCode: 400, error: check.error };
-  }
-  secStore.ownerUid = params.decoded.uid;
-  secStore.ownerEmail = (params.decoded.email || "").toLowerCase();
-  secStore.pinVerifier = deriveScryptVerifier(check.pin);
-  clearPinFailures();
-  saveStore4();
-  recordSecurityAudit({
-    eventType: "pin_created",
-    severity: "info",
-    actorEmail: params.decoded.email || "super-admin",
-    req: params.req,
-    detail: "Private 4-digit Super Admin PIN created (stored solely as a peppered scrypt verifier)."
-  });
-  return { ok: true, statusCode: 201 };
-}
-function verifyAdminPinAttempt(params) {
-  if (!secStore.pinVerifier) {
-    return {
-      ok: false,
-      statusCode: 409,
-      error: "Super Admin PIN has not been set up yet. Complete initial PIN setup first."
-    };
-  }
-  const lock = getPinLockoutStatus();
-  if (lock.locked) {
-    return {
-      ok: false,
-      statusCode: 429,
-      retryAfterSeconds: lock.retryAfterSeconds,
-      failedAttempts: lock.failedAttempts,
-      error: `Too many failed PIN attempts. Please wait ${lock.retryAfterSeconds} second(s) before trying again.`
-    };
-  }
-  const clean = String(params.pin || "").trim();
-  if (!/^\d{4}$/.test(clean)) {
-    return { ok: false, statusCode: 400, error: "Enter your 4-digit numeric PIN." };
-  }
-  const match = verifyScryptVerifier(clean, secStore.pinVerifier);
-  if (!match) {
-    const fail = registerPinFailure(params.decoded.email || "super-admin", params.req);
-    return {
-      ok: false,
-      statusCode: fail.lockedOut ? 429 : 401,
-      retryAfterSeconds: fail.retryAfterSeconds,
-      failedAttempts: fail.failedAttempts,
-      error: fail.lockedOut ? `Account temporarily locked for ${fail.retryAfterSeconds} seconds due to repeated failed PIN attempts.` : fail.retryAfterSeconds > 0 ? `Incorrect PIN. Attempt ${fail.failedAttempts}. Wait ${fail.retryAfterSeconds} seconds before retrying.` : `Incorrect PIN (attempt ${fail.failedAttempts}).`
-    };
-  }
-  clearPinFailures();
-  recordSecurityAudit({
-    eventType: "pin_verified",
-    severity: "info",
-    actorEmail: params.decoded.email || "super-admin",
-    req: params.req,
-    detail: "4-digit Super Admin PIN verified server-side."
-  });
-  return { ok: true, statusCode: 200 };
-}
-function resetAdminPin(params) {
-  if (!isFreshGoogleAuth(params.decoded)) {
-    return {
-      ok: false,
-      statusCode: 403,
-      code: "REAUTH_REQUIRED",
-      error: "PIN reset requires fresh Google sign-in completed within the last 5 minutes."
-    };
-  }
-  if (isTotpEnabled() || secStore.passkeys.length > 0) {
-    if (!params.strongFactorVerified) {
-      return {
-        ok: false,
-        statusCode: 403,
-        code: "MFA_REQUIRED",
-        error: "PIN reset requires Authenticator App code, recovery code, or Passkey verification."
-      };
-    }
-  }
-  if (params.newPin !== params.confirmPin) {
-    return { ok: false, statusCode: 400, error: "New PIN confirmation does not match." };
-  }
-  const check = validateNewFourDigitPin(params.newPin);
-  if (!check.ok) {
-    return { ok: false, statusCode: 400, error: check.error };
-  }
-  secStore.pinVerifier = deriveScryptVerifier(check.pin);
-  secStore.ownerUid = params.decoded.uid;
-  secStore.ownerEmail = (params.decoded.email || "").toLowerCase();
-  clearPinFailures();
-  revokeAllAdminSessions("PIN reset completed", params.decoded.email || "super-admin", params.req);
-  saveStore4();
-  recordSecurityAudit({
-    eventType: "pin_reset",
-    severity: "high",
-    actorEmail: params.decoded.email || "super-admin",
-    req: params.req,
-    detail: "Super Admin 4-digit PIN was reset after fresh Google reauthentication. All previous sessions revoked.",
-    alertAdminCentre: true
-  });
-  return { ok: true, statusCode: 200 };
-}
-function startTotpEnrollment(email) {
-  const secretBytes = crypto6.randomBytes(20);
-  const secretBase32 = base32Encode(secretBytes);
-  secStore.totpPending = encryptSecret(secretBase32);
-  saveStore4();
-  const issuer = "OGS Market Admin";
-  const otpauthUri = `otpauth://totp/${encodeURIComponent(issuer)}:${encodeURIComponent(email)}?secret=${secretBase32}&issuer=${encodeURIComponent(issuer)}&digits=6&period=30`;
-  return { secretBase32, otpauthUri, issuer };
-}
-function confirmTotpEnrollment(params) {
-  if (!secStore.totpPending) {
-    return { ok: false, statusCode: 400, error: "Start Authenticator App setup first." };
-  }
-  const secretBase32 = decryptSecret(secStore.totpPending);
-  if (!secretBase32) {
-    return { ok: false, statusCode: 500, error: "Pending authenticator secret could not be decrypted. Restart setup." };
-  }
-  const check = verifyTotpCode(secretBase32, params.code);
-  if (!check.valid) {
-    return { ok: false, statusCode: 400, error: "Invalid 6-digit authenticator code. Check your app clock and try again." };
-  }
-  const recoveryCodes = [];
-  const hashes = [];
-  for (let i = 0; i < 8; i++) {
-    const raw = `${crypto6.randomBytes(2).toString("hex").toUpperCase()}-${crypto6.randomBytes(2).toString("hex").toUpperCase()}`;
-    recoveryCodes.push(raw);
-    hashes.push(deriveScryptVerifier(raw));
-  }
-  secStore.totpSecret = encryptSecret(secretBase32);
-  secStore.totpPending = void 0;
-  secStore.totpEnabled = true;
-  secStore.totpLastUsedStep = check.step;
-  secStore.recoveryCodeHashes = hashes;
-  saveStore4();
-  recordSecurityAudit({
-    eventType: "totp_enrolled",
-    severity: "high",
-    actorEmail: params.actorEmail,
-    req: params.req,
-    detail: "Authenticator App (TOTP) multi-factor authentication enabled with 8 hashed recovery codes.",
-    alertAdminCentre: true
-  });
-  return { ok: true, statusCode: 200, recoveryCodes };
-}
-function verifySecondFactorCode(params) {
-  const raw = String(params.code || "").trim().toUpperCase();
-  if (!raw) return { ok: false, error: "Enter a 6-digit Authenticator code or recovery code." };
-  if (secStore.totpEnabled && secStore.totpSecret && /^\d{6}$/.test(raw.replace(/\s+/g, ""))) {
-    const secretBase32 = decryptSecret(secStore.totpSecret);
-    if (!secretBase32) {
-      return { ok: false, error: "Stored authenticator key unavailable (server secret rotated). Use a recovery code or passkey." };
-    }
-    const res = verifyTotpCode(secretBase32, raw, secStore.totpLastUsedStep);
-    if (res.valid) {
-      secStore.totpLastUsedStep = res.step;
-      saveStore4();
-      recordSecurityAudit({
-        eventType: "totp_verified",
-        severity: "info",
-        actorEmail: params.actorEmail,
-        req: params.req,
-        detail: "Authenticator App (TOTP) code verified."
-      });
-      return { ok: true, method: "totp" };
-    }
-    recordSecurityAudit({
-      eventType: "totp_failed",
-      severity: "warning",
-      actorEmail: params.actorEmail,
-      req: params.req,
-      detail: "Incorrect or replayed Authenticator App (TOTP) code attempt."
-    });
-    return { ok: false, error: "Invalid or already-used 6-digit code." };
-  }
-  const idx = secStore.recoveryCodeHashes.findIndex((v) => verifyScryptVerifier(raw, v));
-  if (idx >= 0) {
-    secStore.recoveryCodeHashes.splice(idx, 1);
-    saveStore4();
-    recordSecurityAudit({
-      eventType: "recovery_code_used",
-      severity: "high",
-      actorEmail: params.actorEmail,
-      req: params.req,
-      detail: `One-time recovery code consumed (${secStore.recoveryCodeHashes.length} remaining).`,
-      alertAdminCentre: true
-    });
-    return { ok: true, method: "recovery" };
-  }
-  return { ok: false, error: "Invalid authenticator or recovery code." };
-}
-function disableTotp(actorEmail, req) {
-  secStore.totpEnabled = false;
-  secStore.totpSecret = void 0;
-  secStore.totpPending = void 0;
-  secStore.totpLastUsedStep = void 0;
-  secStore.recoveryCodeHashes = [];
-  saveStore4();
-  recordSecurityAudit({
-    eventType: "totp_disabled",
-    severity: "critical",
-    actorEmail,
-    req,
-    detail: "Authenticator App (TOTP) MFA was disabled by verified Super Administrator.",
-    alertAdminCentre: true
-  });
-}
-function getRequestRpAndOrigin(req) {
-  const hostHeader = getExpectedRequestHost(req);
-  const rpId = hostHeader.split(":")[0] || "localhost";
-  const originHeader = String(req.headers.origin || "").trim();
-  const origin = originHeader || `${isHttpsRequest(req) ? "https" : "http"}://${hostHeader || "localhost"}`;
-  return { rpId, origin };
-}
-function createPasskeyChallenge(params) {
-  const now = Date.now();
-  for (const [k, ch] of pendingChallenges.entries()) {
-    if (ch.expiresAt < now) pendingChallenges.delete(k);
-  }
-  const { rpId, origin } = getRequestRpAndOrigin(params.req);
-  const challenge = crypto6.randomBytes(32).toString("base64url");
-  const challengeId = crypto6.randomBytes(12).toString("base64url");
-  pendingChallenges.set(challengeId, {
-    id: challengeId,
-    uid: params.uid,
-    purpose: params.purpose,
-    challenge,
-    rpId,
-    origin,
-    expiresAt: now + CHALLENGE_TTL_MS
-  });
-  if (params.purpose === "register") {
-    return {
-      challengeId,
-      options: {
-        challenge,
-        rp: { name: "OGS Market Super Admin", id: rpId },
-        user: {
-          id: Buffer.from(params.uid).toString("base64url"),
-          name: params.email,
-          displayName: "OGS Super Admin"
-        },
-        pubKeyCredParams: [
-          { type: "public-key", alg: -7 },
-          // ES256 (P-256)
-          { type: "public-key", alg: -257 }
-          // RS256
-        ],
-        timeout: 6e4,
-        authenticatorSelection: {
-          residentKey: "preferred",
-          userVerification: "preferred"
-        },
-        excludeCredentials: secStore.passkeys.map((pk) => ({
-          type: "public-key",
-          id: pk.id
-        }))
-      }
-    };
-  }
-  return {
-    challengeId,
-    options: {
-      challenge,
-      rpId,
-      timeout: 6e4,
-      userVerification: "preferred",
-      allowCredentials: secStore.passkeys.map((pk) => ({
-        type: "public-key",
-        id: pk.id,
-        ...pk.transports ? { transports: pk.transports } : {}
-      }))
-    }
-  };
-}
-function consumeChallenge(challengeId, uid, purpose) {
-  const rec = pendingChallenges.get(challengeId);
-  if (!rec) return null;
-  pendingChallenges.delete(challengeId);
-  if (rec.expiresAt < Date.now() || rec.uid !== uid || rec.purpose !== purpose) {
-    return null;
-  }
-  return rec;
-}
-function registerPasskeyCredential(params) {
-  const ch = consumeChallenge(params.challengeId, params.decoded.uid, "register");
-  if (!ch) {
-    return { ok: false, statusCode: 400, error: "Passkey challenge expired or invalid. Please try again." };
-  }
-  try {
-    const clientDataRaw = Buffer.from(params.clientDataJSON, "base64url").toString("utf8");
-    const clientData = JSON.parse(clientDataRaw);
-    if (clientData.type !== "webauthn.create" || clientData.challenge !== ch.challenge) {
-      return { ok: false, statusCode: 400, error: "Passkey registration challenge mismatch." };
-    }
-    if (clientData.origin && new URL(clientData.origin).host.toLowerCase() !== new URL(ch.origin).host.toLowerCase()) {
-      return { ok: false, statusCode: 400, error: "Passkey origin mismatch." };
-    }
-    const spkiBuf = Buffer.from(params.spkiPublicKeyBase64Url, "base64url");
-    const keyObj = crypto6.createPublicKey({ key: spkiBuf, format: "der", type: "spki" });
-    const alg = params.algorithm === -257 ? "RS256" : "ES256";
-    const publicKeyPem = keyObj.export({ format: "pem", type: "spki" }).toString();
-    if (secStore.passkeys.some((p) => p.id === params.credentialId)) {
-      return { ok: false, statusCode: 409, error: "This passkey is already enrolled." };
-    }
-    const rec = {
-      id: params.credentialId,
-      label: (params.label || "Hardware / Device Passkey").trim().slice(0, 64),
-      publicKeyPem,
-      algorithm: alg,
-      signCount: 0,
-      transports: Array.isArray(params.transports) ? params.transports.slice(0, 5) : void 0,
-      createdAt: (/* @__PURE__ */ new Date()).toISOString()
-    };
-    secStore.passkeys.push(rec);
-    saveStore4();
-    recordSecurityAudit({
-      eventType: "passkey_registered",
-      severity: "high",
-      actorEmail: params.decoded.email || "super-admin",
-      req: params.req,
-      detail: `Passkey '${rec.label}' (${rec.algorithm}) registered for Super Admin account.`,
-      alertAdminCentre: true
-    });
-    const { publicKeyPem: _omit, ...safeView } = rec;
-    return { ok: true, statusCode: 201, passkey: safeView };
-  } catch {
-    return { ok: false, statusCode: 400, error: "Invalid passkey public key or attestation payload." };
-  }
-}
-function verifyPasskeyAssertion(params) {
-  const ch = consumeChallenge(params.challengeId, params.decoded.uid, params.purpose);
-  if (!ch) {
-    return { ok: false, statusCode: 400, error: "Passkey challenge expired or invalid." };
-  }
-  const passkey = secStore.passkeys.find((p) => p.id === params.credentialId);
-  if (!passkey) {
-    recordSecurityAudit({
-      eventType: "passkey_failed",
-      severity: "high",
-      actorEmail: params.decoded.email || "super-admin",
-      req: params.req,
-      detail: "Unrecognised passkey assertion attempted."
-    });
-    return { ok: false, statusCode: 401, error: "Passkey not recognised." };
-  }
-  try {
-    const clientDataBuf = Buffer.from(params.clientDataJSON, "base64url");
-    const clientData = JSON.parse(clientDataBuf.toString("utf8"));
-    if (clientData.type !== "webauthn.get" || clientData.challenge !== ch.challenge) {
-      return { ok: false, statusCode: 401, error: "Passkey challenge verification failed." };
-    }
-    if (clientData.origin && new URL(clientData.origin).host.toLowerCase() !== new URL(ch.origin).host.toLowerCase()) {
-      return { ok: false, statusCode: 401, error: "Passkey origin verification failed." };
-    }
-    const authDataBuf = Buffer.from(params.authenticatorData, "base64url");
-    if (authDataBuf.length < 37) {
-      return { ok: false, statusCode: 401, error: "Malformed authenticatorData." };
-    }
-    const rpIdHash = authDataBuf.subarray(0, 32);
-    const expectedRpIdHash = crypto6.createHash("sha256").update(ch.rpId).digest();
-    if (!crypto6.timingSafeEqual(rpIdHash, expectedRpIdHash)) {
-      return { ok: false, statusCode: 401, error: "Passkey RP ID mismatch." };
-    }
-    const flags = authDataBuf[32];
-    const userPresent = (flags & 1) !== 0;
-    if (!userPresent) {
-      return { ok: false, statusCode: 401, error: "User presence flag missing in passkey assertion." };
-    }
-    const signCount = authDataBuf.readUInt32BE(33);
-    if (passkey.signCount > 0 && signCount > 0 && signCount <= passkey.signCount) {
-      return { ok: false, statusCode: 401, error: "Passkey signature counter regression detected (possible clone)." };
-    }
-    const clientDataHash = crypto6.createHash("sha256").update(clientDataBuf).digest();
-    const signedPayload = Buffer.concat([authDataBuf, clientDataHash]);
-    const sigBuf = Buffer.from(params.signature, "base64url");
-    const pubKey = crypto6.createPublicKey(passkey.publicKeyPem);
-    const verified = crypto6.verify("sha256", signedPayload, pubKey, sigBuf);
-    if (!verified) {
-      recordSecurityAudit({
-        eventType: "passkey_failed",
-        severity: "critical",
-        actorEmail: params.decoded.email || "super-admin",
-        req: params.req,
-        detail: `Invalid cryptographic signature on passkey '${passkey.label}'.`,
-        alertAdminCentre: true
-      });
-      return { ok: false, statusCode: 401, error: "Passkey signature verification failed." };
-    }
-    passkey.signCount = Math.max(passkey.signCount, signCount);
-    passkey.lastUsedAt = (/* @__PURE__ */ new Date()).toISOString();
-    saveStore4();
-    recordSecurityAudit({
-      eventType: "passkey_verified",
-      severity: "info",
-      actorEmail: params.decoded.email || "super-admin",
-      req: params.req,
-      detail: `Passkey '${passkey.label}' verified successfully.`
-    });
-    return { ok: true, statusCode: 200 };
-  } catch {
-    return { ok: false, statusCode: 401, error: "Failed to verify passkey assertion." };
-  }
-}
-function removePasskey(passkeyId, actorEmail, req) {
-  const idx = secStore.passkeys.findIndex((p) => p.id === passkeyId);
-  if (idx < 0) return false;
-  const [removed] = secStore.passkeys.splice(idx, 1);
-  saveStore4();
-  recordSecurityAudit({
-    eventType: "passkey_removed",
-    severity: "high",
-    actorEmail,
-    req,
-    detail: `Passkey '${removed.label}' removed from Super Admin account.`,
-    alertAdminCentre: true
-  });
-  return true;
-}
-function hasStrongMfaEnrolled() {
-  return isTotpEnabled() || secStore.passkeys.length > 0;
-}
-function findValidTrustedDevice(req) {
-  const cookies = parseCookies(req);
-  const rawToken = cookies[ADMIN_DEVICE_COOKIE];
-  if (!rawToken) return null;
-  const tokenHash = sha256Hex(rawToken);
-  const now = Date.now();
-  const device = secStore.trustedDevices.find((d) => d.tokenHash === tokenHash && !d.revoked);
-  if (!device) return null;
-  if (Date.parse(device.expiresAt) <= now) {
-    device.revoked = true;
-    device.revokedAt = new Date(now).toISOString();
-    saveStore4();
-    return null;
-  }
-  device.lastUsedAt = new Date(now).toISOString();
-  saveStore4();
-  return device;
-}
-function issueTrustedDeviceCookie(req, res, actorEmail, customLabel) {
+async function issueTrustedDeviceCookie(req, res, actorUid, actorEmail, customLabel) {
   const rawToken = crypto6.randomBytes(32).toString("base64url");
   const now = Date.now();
   const uaSummary = summarizeUserAgent(req);
   const device = {
-    id: `DEV-${Date.now().toString(36).toUpperCase()}-${crypto6.randomBytes(2).toString("hex")}`,
+    id: `DEV-${Date.now().toString(36).toUpperCase()}-${crypto6.randomBytes(3).toString("hex")}`,
     tokenHash: sha256Hex(rawToken),
+    uid: actorUid,
+    email: actorEmail.toLowerCase(),
     label: (customLabel || uaSummary).trim().slice(0, 80),
     userAgentSummary: uaSummary,
     createdAt: new Date(now).toISOString(),
@@ -11378,10 +11307,9 @@ function issueTrustedDeviceCookie(req, res, actorEmail, customLabel) {
     expiresAt: new Date(now + TRUSTED_DEVICE_MAX_MS).toISOString(),
     revoked: false
   };
-  secStore.trustedDevices.unshift(device);
-  saveStore4();
+  await getStorage().saveTrustedDevice(device);
   setHardenedCookie(req, res, ADMIN_DEVICE_COOKIE, rawToken, TRUSTED_DEVICE_MAX_MS / 1e3);
-  recordSecurityAudit({
+  await recordSecurityAuditAsync({
     eventType: "device_trusted",
     severity: "warning",
     actorEmail,
@@ -11390,23 +11318,29 @@ function issueTrustedDeviceCookie(req, res, actorEmail, customLabel) {
   });
   return device;
 }
-function createAdminSession(params) {
+async function createAdminSession(params) {
   const rawToken = crypto6.randomBytes(32).toString("base64url");
   const csrfToken = crypto6.randomBytes(24).toString("base64url");
   const now = Date.now();
   let deviceId = params.existingDeviceId;
   if (params.trustDevice && !deviceId) {
-    const dev = issueTrustedDeviceCookie(params.req, params.res, params.decoded.email || "super-admin", params.deviceLabel);
+    const dev = await issueTrustedDeviceCookie(
+      params.req,
+      params.res,
+      params.decoded.uid,
+      params.decoded.email || "super-admin",
+      params.deviceLabel
+    );
     deviceId = dev.id;
   }
   const session = {
-    id: `SES-${Date.now().toString(36).toUpperCase()}-${crypto6.randomBytes(2).toString("hex")}`,
+    id: `SES-${Date.now().toString(36).toUpperCase()}-${crypto6.randomBytes(3).toString("hex")}`,
     tokenHash: sha256Hex(rawToken),
     csrfToken,
     uid: params.decoded.uid,
     email: (params.decoded.email || "").toLowerCase(),
     authMethod: params.authMethod,
-    deviceId,
+    ...deviceId ? { deviceId } : {},
     userAgentSummary: summarizeUserAgent(params.req),
     ipMasked: maskClientIp(params.req),
     createdAt: new Date(now).toISOString(),
@@ -11414,13 +11348,12 @@ function createAdminSession(params) {
     expiresAt: new Date(now + SESSION_IDLE_MS).toISOString(),
     absoluteExpiresAt: new Date(now + SESSION_MAX_MS).toISOString(),
     lastStepUpAt: new Date(now).toISOString(),
-    mfaVerifiedAt: params.markMfaVerified ? new Date(now).toISOString() : void 0,
+    ...params.markMfaVerified ? { mfaVerifiedAt: new Date(now).toISOString() } : {},
     revoked: false
   };
-  secStore.sessions.unshift(session);
-  saveStore4();
+  await getStorage().saveSession(session);
   setHardenedCookie(params.req, params.res, ADMIN_SESSION_COOKIE, rawToken, SESSION_MAX_MS / 1e3);
-  recordSecurityAudit({
+  await recordSecurityAuditAsync({
     eventType: "session_created",
     severity: "info",
     actorEmail: session.email,
@@ -11429,96 +11362,105 @@ function createAdminSession(params) {
   });
   return session;
 }
-function getActiveAdminSession(req, uid, autoRenew = true) {
+async function getActiveAdminSession(req, uid, autoRenew = true) {
   const cookies = parseCookies(req);
   const rawToken = cookies[ADMIN_SESSION_COOKIE];
   if (!rawToken) return null;
   const tokenHash = sha256Hex(rawToken);
-  const now = Date.now();
-  const session = secStore.sessions.find((s) => s.tokenHash === tokenHash && !s.revoked);
-  if (!session) return null;
+  const session = await getStorage().getSession(tokenHash);
+  if (!session || session.revoked) return null;
   if (session.uid !== uid) return null;
+  const now = Date.now();
   if (Date.parse(session.expiresAt) <= now || Date.parse(session.absoluteExpiresAt) <= now) {
-    session.revoked = true;
-    session.revokedAt = new Date(now).toISOString();
-    session.revokedReason = "Session expired";
-    saveStore4();
+    await getStorage().saveSession({
+      ...session,
+      revoked: true,
+      revokedAt: new Date(now).toISOString(),
+      revokedReason: "Session expired"
+    });
     return null;
   }
   if (session.deviceId) {
-    const dev = secStore.trustedDevices.find((d) => d.id === session.deviceId);
+    const dev = await getStorage().getTrustedDeviceById(session.deviceId);
     if (!dev || dev.revoked) {
-      session.revoked = true;
-      session.revokedAt = new Date(now).toISOString();
-      session.revokedReason = "Trusted device revoked";
-      saveStore4();
+      await getStorage().saveSession({
+        ...session,
+        revoked: true,
+        revokedAt: new Date(now).toISOString(),
+        revokedReason: "Trusted device revoked"
+      });
       return null;
     }
   }
   if (autoRenew) {
-    session.lastSeenAt = new Date(now).toISOString();
-    const nextIdle = Math.min(now + SESSION_IDLE_MS, Date.parse(session.absoluteExpiresAt));
-    session.expiresAt = new Date(nextIdle).toISOString();
-    saveStore4();
+    const lastSeenMs = session.lastSeenAt ? Date.parse(session.lastSeenAt) : 0;
+    if (now - lastSeenMs >= SESSION_TOUCH_THROTTLE_MS) {
+      const nextIdle = Math.min(now + SESSION_IDLE_MS, Date.parse(session.absoluteExpiresAt));
+      const renewed = {
+        ...session,
+        lastSeenAt: new Date(now).toISOString(),
+        expiresAt: new Date(nextIdle).toISOString()
+      };
+      await getStorage().saveSession(renewed);
+      return renewed;
+    }
   }
   return session;
 }
-function markSessionStepUp(session, actorEmail, req, methodLabel) {
+async function markSessionStepUp(session, actorEmail, req, methodLabel) {
   const now = (/* @__PURE__ */ new Date()).toISOString();
-  session.lastStepUpAt = now;
-  if (methodLabel !== "pin") {
-    session.mfaVerifiedAt = now;
-  }
-  saveStore4();
-  recordSecurityAudit({
+  const updated = {
+    ...session,
+    lastStepUpAt: now,
+    ...methodLabel !== "pin" ? { mfaVerifiedAt: now } : {}
+  };
+  await getStorage().saveSession(updated);
+  await recordSecurityAuditAsync({
     eventType: "step_up_verified",
     severity: "info",
     actorEmail,
     req,
     detail: `Immediate step-up reauthentication verified via ${methodLabel} (10-minute high-risk action window).`
   });
+  return updated;
 }
 function isSessionStepUpFresh(session) {
   if (!session.lastStepUpAt) return false;
   return Date.now() - Date.parse(session.lastStepUpAt) <= STEP_UP_WINDOW_MS;
 }
-function revokeCurrentAdminSession(req, res, actorEmail) {
+async function revokeCurrentAdminSession(req, res, actorEmail) {
   const cookies = parseCookies(req);
   const rawToken = cookies[ADMIN_SESSION_COOKIE];
-  if (rawToken) {
+  clearHardenedCookie(req, res, ADMIN_SESSION_COOKIE);
+  if (!rawToken) return;
+  try {
     const tokenHash = sha256Hex(rawToken);
-    const session = secStore.sessions.find((s) => s.tokenHash === tokenHash && !s.revoked);
-    if (session) {
-      session.revoked = true;
-      session.revokedAt = (/* @__PURE__ */ new Date()).toISOString();
-      session.revokedReason = "Manual sign out";
-      saveStore4();
-      recordSecurityAudit({
+    const revoked = await getStorage().revokeSessionByTokenHash(
+      tokenHash,
+      "Manual sign out",
+      (/* @__PURE__ */ new Date()).toISOString()
+    );
+    if (revoked) {
+      await recordSecurityAuditAsync({
         eventType: "session_revoked",
         severity: "info",
         actorEmail,
         req,
-        detail: `Admin session ${session.id} signed out.`
+        detail: `Admin session ${revoked.id} signed out.`
       });
     }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "unknown error";
+    console.error(`[admin-security] Session revoke failed on logout: ${msg}`);
   }
-  clearHardenedCookie(req, res, ADMIN_SESSION_COOKIE);
 }
-function revokeTrustedDeviceById(deviceId, actorEmail, req) {
-  const dev = secStore.trustedDevices.find((d) => d.id === deviceId && !d.revoked);
-  if (!dev) return false;
+async function revokeTrustedDeviceById(deviceId, actorEmail, req) {
+  const dev = await getStorage().getTrustedDeviceById(deviceId);
+  if (!dev || dev.revoked) return false;
   const now = (/* @__PURE__ */ new Date()).toISOString();
-  dev.revoked = true;
-  dev.revokedAt = now;
-  for (const s of secStore.sessions) {
-    if (s.deviceId === deviceId && !s.revoked) {
-      s.revoked = true;
-      s.revokedAt = now;
-      s.revokedReason = "Trusted device revoked";
-    }
-  }
-  saveStore4();
-  recordSecurityAudit({
+  await getStorage().saveTrustedDevice({ ...dev, revoked: true, revokedAt: now });
+  await getStorage().revokeSessionsByDeviceId(deviceId, "Trusted device revoked", now);
+  await recordSecurityAuditAsync({
     eventType: "device_revoked",
     severity: "warning",
     actorEmail,
@@ -11527,29 +11469,15 @@ function revokeTrustedDeviceById(deviceId, actorEmail, req) {
   });
   return true;
 }
-function revokeAllAdminSessions(reason, actorEmail, req, res) {
+async function revokeAllAdminSessions(reason, actorEmail, req, res) {
   const now = (/* @__PURE__ */ new Date()).toISOString();
-  let count = 0;
-  for (const s of secStore.sessions) {
-    if (!s.revoked) {
-      s.revoked = true;
-      s.revokedAt = now;
-      s.revokedReason = reason;
-      count += 1;
-    }
-  }
-  for (const d of secStore.trustedDevices) {
-    if (!d.revoked) {
-      d.revoked = true;
-      d.revokedAt = now;
-    }
-  }
-  saveStore4();
+  const count = await getStorage().revokeAllSessions(reason, now);
+  await getStorage().revokeAllTrustedDevices(now);
   if (req && res) {
     clearHardenedCookie(req, res, ADMIN_SESSION_COOKIE);
     clearHardenedCookie(req, res, ADMIN_DEVICE_COOKIE);
   }
-  recordSecurityAudit({
+  await recordSecurityAuditAsync({
     eventType: "logout_all_devices",
     severity: "high",
     actorEmail,
@@ -11559,38 +11487,60 @@ function revokeAllAdminSessions(reason, actorEmail, req, res) {
   });
   return count;
 }
-function getAdminSecurityStatusSnapshot(req, decoded, configuredSuperAdminEmail) {
+async function revokeAdminSessionById(sessionId, actorEmail, req) {
+  const all = await getStorage().listSessions();
+  const target = all.find((s) => s.id === sessionId && !s.revoked);
+  if (!target) return false;
+  await getStorage().revokeSessionByTokenHash(
+    target.tokenHash,
+    "Manually revoked by Super Admin",
+    (/* @__PURE__ */ new Date()).toISOString()
+  );
+  await recordSecurityAuditAsync({
+    eventType: "session_revoked",
+    severity: "warning",
+    actorEmail,
+    req,
+    detail: `Super Admin manually revoked session ${target.id} (${target.userAgentSummary}).`
+  });
+  return true;
+}
+async function getAdminSecurityStatusSnapshot(req, decoded, configuredSuperAdminEmail) {
   const identity = evaluateSuperAdminIdentity(decoded, configuredSuperAdminEmail);
-  const session = identity.authorized ? getActiveAdminSession(req, decoded.uid, false) : null;
-  const trustedDevice = identity.authorized ? findValidTrustedDevice(req) : null;
-  const lockout = getPinLockoutStatus();
-  const mfaEnrolled = hasStrongMfaEnrolled();
-  const mfaRequiredForThisLogin = mfaEnrolled && !trustedDevice;
+  const session = identity.authorized ? await getActiveAdminSession(req, decoded.uid, false) : null;
+  const freshGoogle = isFreshGoogleAuth(decoded);
   return {
+    authMode: "google_only",
     identityAuthorized: identity.authorized,
     identitySource: identity.source,
     customClaimPresent: identity.claimsPresent,
-    freshGoogleAuth: isFreshGoogleAuth(decoded),
-    pinConfigured: isPinConfigured(),
-    pinLockout: lockout,
-    totpEnabled: isTotpEnabled(),
-    recoveryCodesRemaining: secStore.recoveryCodeHashes.length,
-    passkeyCount: secStore.passkeys.length,
-    mfaEnrolled,
-    trustedDeviceActive: Boolean(trustedDevice),
-    trustedDeviceLabel: trustedDevice?.label || null,
-    mfaRequiredForThisLogin,
+    freshGoogleAuth: freshGoogle,
+    googleReauthFresh: freshGoogle,
+    pinRequired: false,
+    pinConfigured: false,
+    totpEnabled: false,
+    recoveryCodesRemaining: 0,
+    passkeyCount: 0,
+    mfaEnrolled: false,
+    trustedDeviceActive: false,
+    trustedDeviceLabel: null,
+    mfaRequiredForThisLogin: false,
     sessionVerified: Boolean(session),
     sessionId: session?.id || null,
     sessionExpiresAt: session?.expiresAt || null,
     csrfToken: session?.csrfToken || null,
-    stepUpFresh: session ? isSessionStepUpFresh(session) : false,
+    stepUpFresh: Boolean(freshGoogle || (session ? isSessionStepUpFresh(session) : false)),
     authMethod: session?.authMethod || null
   };
 }
-function getDevicesAndSessionsSnapshot(currentSessionId) {
+async function getDevicesAndSessionsSnapshot(currentSessionId) {
   const now = Date.now();
-  const activeSessions = secStore.sessions.filter((s) => !s.revoked && Date.parse(s.expiresAt) > now && Date.parse(s.absoluteExpiresAt) > now).map((s) => ({
+  const [allSessions, allDevices, core] = await Promise.all([
+    getStorage().listSessions(),
+    getStorage().listTrustedDevices(),
+    getStorage().getCore()
+  ]);
+  const activeSessions = allSessions.filter((s) => !s.revoked && Date.parse(s.expiresAt) > now && Date.parse(s.absoluteExpiresAt) > now).map((s) => ({
     id: s.id,
     userAgentSummary: s.userAgentSummary,
     ipMasked: s.ipMasked,
@@ -11600,7 +11550,7 @@ function getDevicesAndSessionsSnapshot(currentSessionId) {
     expiresAt: s.expiresAt,
     isCurrent: s.id === currentSessionId
   }));
-  const trustedDevices = secStore.trustedDevices.filter((d) => !d.revoked && Date.parse(d.expiresAt) > now).map((d) => ({
+  const trustedDevices = allDevices.filter((d) => !d.revoked && Date.parse(d.expiresAt) > now).map((d) => ({
     id: d.id,
     label: d.label,
     userAgentSummary: d.userAgentSummary,
@@ -11608,7 +11558,7 @@ function getDevicesAndSessionsSnapshot(currentSessionId) {
     lastUsedAt: d.lastUsedAt,
     expiresAt: d.expiresAt
   }));
-  const passkeys = secStore.passkeys.map(({ publicKeyPem: _omit, ...safe }) => safe);
+  const passkeys = core.passkeys.map(({ publicKeyPem: _omit, ...safe }) => safe);
   return { activeSessions, trustedDevices, passkeys };
 }
 var rateBuckets = /* @__PURE__ */ new Map();
@@ -11633,12 +11583,16 @@ function checkRateLimit(bucketKey, maxRequests, windowMs) {
   entry.count += 1;
   return { allowed: true, retryAfterSeconds: 0 };
 }
+async function checkAdminAuthRateLimitAsync(bucketKey, maxRequests, windowMs) {
+  const bucketHash = `rl_${sha256Hex(bucketKey).slice(0, 40)}`;
+  return getStorage().checkAndIncrementRateLimit(bucketHash, maxRequests, windowMs);
+}
 
 // server/customerSecurity.ts
 var CUSTOMER_SESSION_COOKIE = "ogs_cust_sid";
 var CUSTOMER_DEVICE_COOKIE = "ogs_cust_device";
 var CUSTOMER_CSRF_HEADER = "x-ogs-cust-csrf";
-var STORE_FILE4 = path9.join(os8.tmpdir(), "ogs-market-customer-security-v1.json");
+var STORE_FILE4 = path8.join(os7.tmpdir(), "ogs-market-customer-security-v1.json");
 var SESSION_IDLE_MS2 = 4 * 60 * 60 * 1e3;
 var SESSION_MAX_MS2 = 24 * 60 * 60 * 1e3;
 var DEVICE_COOKIE_MAX_AGE_SEC = 365 * 24 * 60 * 60;
@@ -11676,8 +11630,15 @@ var WEAK_CUSTOMER_PINS = /* @__PURE__ */ new Set([
 var EPHEMERAL_CUSTOMER_PEPPER = crypto7.randomBytes(32);
 function getCustomerPepper() {
   const envPepper = (process.env.CUSTOMER_PIN_PEPPER || "").trim();
-  if (envPepper.length >= 16) {
+  if (envPepper.length >= 16 && !envPepper.startsWith("MY_")) {
     return crypto7.createHash("sha256").update(envPepper).digest();
+  }
+  const saJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (saJson.length >= 32 && !saJson.startsWith("MY_")) {
+    return crypto7.createHash("sha256").update(`ogs-customer-pepper:${saJson}`).digest();
+  }
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    throw new Error("CUSTOMER_PIN_PEPPER is required in production.");
   }
   return EPHEMERAL_CUSTOMER_PEPPER;
 }
@@ -11702,7 +11663,7 @@ function maskPhone(e164) {
   if (clean.length <= 6) return "****";
   return `${clean.slice(0, 4)}****${clean.slice(-3)}`;
 }
-function defaultStore2() {
+function defaultStore() {
   return {
     version: 1,
     accounts: {},
@@ -11714,10 +11675,10 @@ function defaultStore2() {
     auditEvents: []
   };
 }
-function loadStore5() {
+function loadStore4() {
   try {
-    if (fs9.existsSync(STORE_FILE4)) {
-      const parsed = JSON.parse(fs9.readFileSync(STORE_FILE4, "utf8"));
+    if (fs8.existsSync(STORE_FILE4)) {
+      const parsed = JSON.parse(fs8.readFileSync(STORE_FILE4, "utf8"));
       if (parsed && parsed.version === 1) {
         return {
           version: 1,
@@ -11733,15 +11694,15 @@ function loadStore5() {
     }
   } catch {
   }
-  return defaultStore2();
+  return defaultStore();
 }
-var custStore = loadStore5();
+var custStore = loadStore4();
 registerDurableHydrator(async () => {
   const snap = await loadDurableStoreSnapshot("customer_security");
   if (!snap || typeof snap !== "object") return;
   Object.assign(custStore, snap);
 });
-function saveStore5() {
+function saveStore4() {
   try {
     const cutoff = Date.now() - 48 * 60 * 60 * 1e3;
     custStore.sessions = custStore.sessions.filter((s) => {
@@ -11754,7 +11715,7 @@ function saveStore5() {
       scheduleDurableStoreSave("customer_security", custStore);
       return;
     }
-    fs9.writeFileSync(STORE_FILE4, JSON.stringify(custStore, null, 2), { mode: 384 });
+    fs8.writeFileSync(STORE_FILE4, JSON.stringify(custStore, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -11787,7 +11748,7 @@ function recordCustomerSecurityEvent(params) {
     detail: params.detail.slice(0, 360)
   };
   custStore.auditEvents.unshift(event);
-  saveStore5();
+  saveStore4();
   if (params.notifyAdmin && (params.severity === "high" || params.severity === "critical" || params.severity === "warning")) {
     try {
       addOrSyncAdminNotification({
@@ -11900,7 +11861,7 @@ function getCustomerPinLockout(uid) {
   }
   return { locked: false, retryAfterSeconds: 0, failedAttempts: lock.failedAttempts };
 }
-function registerPinFailure2(uid, req) {
+function registerPinFailure(uid, req) {
   const acct = custStore.accounts[uid];
   if (!acct) return { retryAfterSeconds: 0, failedAttempts: 0 };
   const nextCount = (acct.pinLock.failedAttempts || 0) + 1;
@@ -11916,7 +11877,7 @@ function registerPinFailure2(uid, req) {
     lockedUntilMs: delaySec > 0 ? Date.now() + delaySec * 1e3 : void 0
   };
   acct.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  saveStore5();
+  saveStore4();
   if (nextCount === 5 || nextCount >= 8) {
     recordCustomerSecurityEvent({
       uid,
@@ -11973,11 +11934,11 @@ function setupCustomerPin(params) {
   acct.pinVerifier = deriveCustomerPinVerifier(check.pin);
   acct.pinLock = { failedAttempts: 0 };
   acct.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  saveStore5();
+  saveStore4();
   const activeSession = getActiveCustomerSession(params.req, params.decoded.uid, true);
   if (activeSession) {
     activeSession.pinVerifiedAt = (/* @__PURE__ */ new Date()).toISOString();
-    saveStore5();
+    saveStore4();
   }
   recordCustomerSecurityEvent({
     uid: params.decoded.uid,
@@ -12010,7 +11971,7 @@ function verifyCustomerPin(params) {
   }
   const valid = compareCustomerPin(clean, acct.pinVerifier);
   if (!valid) {
-    const fail = registerPinFailure2(params.decoded.uid, params.req);
+    const fail = registerPinFailure(params.decoded.uid, params.req);
     return {
       ok: false,
       statusCode: fail.retryAfterSeconds > 0 ? 429 : 401,
@@ -12026,7 +11987,7 @@ function verifyCustomerPin(params) {
   if (session) {
     session.pinVerifiedAt = (/* @__PURE__ */ new Date()).toISOString();
   }
-  saveStore5();
+  saveStore4();
   return { ok: true, statusCode: 200 };
 }
 function resetCustomerPin(params) {
@@ -12061,7 +12022,7 @@ function resetCustomerPin(params) {
   if (session) {
     session.pinVerifiedAt = (/* @__PURE__ */ new Date()).toISOString();
   }
-  saveStore5();
+  saveStore4();
   recordCustomerSecurityEvent({
     uid: params.decoded.uid,
     eventType: "customer_pin_reset",
@@ -12127,7 +12088,7 @@ function reserveCustomerPhone(params) {
   acct.phoneVerified = custStore.phoneRegistry[phoneHash].verified;
   acct.phoneUpdatedAt = nowIso;
   acct.updatedAt = nowIso;
-  saveStore5();
+  saveStore4();
   return {
     ok: true,
     statusCode: 200,
@@ -12158,14 +12119,14 @@ function getActiveCustomerSession(req, uid, autoRenew = true) {
   if (Date.parse(session.expiresAt) <= now || Date.parse(session.absoluteExpiresAt) <= now) {
     session.revoked = true;
     session.revokedReason = "expired";
-    saveStore5();
+    saveStore4();
     return null;
   }
   if (autoRenew) {
     const newIdle = Math.min(now + SESSION_IDLE_MS2, Date.parse(session.absoluteExpiresAt));
     session.lastSeenAt = new Date(now).toISOString();
     session.expiresAt = new Date(newIdle).toISOString();
-    saveStore5();
+    saveStore4();
   }
   return session;
 }
@@ -12294,7 +12255,7 @@ function registerOrRefreshCustomerSession(params) {
   }
   const existingSession = getActiveCustomerSession(params.req, params.decoded.uid, true);
   if (existingSession && existingSession.deviceId === device.deviceId) {
-    saveStore5();
+    saveStore4();
     return { ok: true, session: existingSession, device, replacedPrevious, singleAccountWarning };
   }
   const rawSid = crypto7.randomBytes(32).toString("base64url");
@@ -12316,7 +12277,7 @@ function registerOrRefreshCustomerSession(params) {
     revoked: false
   };
   custStore.sessions.unshift(session);
-  saveStore5();
+  saveStore4();
   setHardenedCookie(params.req, params.res, CUSTOMER_SESSION_COOKIE, rawSid, SESSION_MAX_MS2 / 1e3);
   recordCustomerSecurityEvent({
     uid: params.decoded.uid,
@@ -12336,7 +12297,7 @@ function logoutCustomerSession(req, res, uid) {
     if (session && !session.revoked) {
       session.revoked = true;
       session.revokedReason = "logout";
-      saveStore5();
+      saveStore4();
       recordCustomerSecurityEvent({
         uid: session.uid,
         eventType: "customer_logout",
@@ -12363,7 +12324,7 @@ function revokeOtherCustomerSessions(req, uid) {
     if (active && d.deviceId === active.deviceId) continue;
     d.revoked = true;
   }
-  saveStore5();
+  saveStore4();
   recordCustomerSecurityEvent({
     uid,
     eventType: "customer_revoked_other_devices",
@@ -12391,7 +12352,7 @@ function revokeAllCustomerSessionsAndTokens(params) {
       d.revoked = true;
     }
   }
-  saveStore5();
+  saveStore4();
   if (params.req && params.res) {
     clearHardenedCookie(params.req, params.res, CUSTOMER_SESSION_COOKIE);
   }
@@ -12416,7 +12377,7 @@ function createRecoveryRequest(params) {
     status: "pending_review"
   };
   custStore.recoveryRequests.unshift(rec);
-  saveStore5();
+  saveStore4();
   recordCustomerSecurityEvent({
     uid: params.uid,
     eventType: `recovery_${params.type}`,
@@ -12517,14 +12478,14 @@ var MARKET_COUNTRIES = {
   CAD: "Canada (Historical)",
   GHS: "Ghana (Historical)"
 };
-var EXPENSES_FILE = path10.join(os9.tmpdir(), "ogs-market-expenses-v1.json");
+var EXPENSES_FILE = path9.join(os8.tmpdir(), "ogs-market-expenses-v1.json");
 var FX_CACHE_TTL_MS = 6 * 60 * 60 * 1e3;
 var cachedFxSnapshot = null;
 var expenseStore = loadExpenseStore();
 function loadExpenseStore() {
   try {
-    if (fs10.existsSync(EXPENSES_FILE)) {
-      const parsed = JSON.parse(fs10.readFileSync(EXPENSES_FILE, "utf8"));
+    if (fs9.existsSync(EXPENSES_FILE)) {
+      const parsed = JSON.parse(fs9.readFileSync(EXPENSES_FILE, "utf8"));
       return {
         expenses: Array.isArray(parsed.expenses) ? parsed.expenses : []
       };
@@ -12544,7 +12505,7 @@ function saveExpenseStore() {
       scheduleDurableStoreSave("analytics_expenses", expenseStore);
       return;
     }
-    fs10.writeFileSync(EXPENSES_FILE, JSON.stringify(expenseStore, null, 2), { mode: 384 });
+    fs9.writeFileSync(EXPENSES_FILE, JSON.stringify(expenseStore, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -13615,10 +13576,10 @@ ${xrefOffset}
 
 // server/marketing.ts
 import crypto9 from "node:crypto";
-import fs11 from "node:fs";
-import os10 from "node:os";
-import path11 from "node:path";
-var STORE_FILE5 = path11.join(os10.tmpdir(), "ogs-market-marketing-v1.json");
+import fs10 from "node:fs";
+import os9 from "node:os";
+import path10 from "node:path";
+var STORE_FILE5 = path10.join(os9.tmpdir(), "ogs-market-marketing-v1.json");
 var CONSENT_VERSION = "2026-12-v1";
 var REFERRAL_REWARD_USD = 5;
 var MAX_EVENTS_STORED = 5e3;
@@ -13654,7 +13615,7 @@ var TARGET_MARKETS_META = [
     marketingConsentRule: "Include valid physical postal address, accurate headers, and functional one-click unsubscribe before launch."
   }
 ];
-function defaultStore3() {
+function defaultStore2() {
   const now = (/* @__PURE__ */ new Date()).toISOString();
   return {
     campaigns: [
@@ -13740,11 +13701,11 @@ function defaultStore3() {
     }
   };
 }
-function loadStore6() {
+function loadStore5() {
   try {
-    if (fs11.existsSync(STORE_FILE5)) {
-      const parsed = JSON.parse(fs11.readFileSync(STORE_FILE5, "utf8"));
-      const base = defaultStore3();
+    if (fs10.existsSync(STORE_FILE5)) {
+      const parsed = JSON.parse(fs10.readFileSync(STORE_FILE5, "utf8"));
+      const base = defaultStore2();
       return {
         campaigns: Array.isArray(parsed.campaigns) ? parsed.campaigns : base.campaigns,
         promos: Array.isArray(parsed.promos) ? parsed.promos : base.promos,
@@ -13759,15 +13720,15 @@ function loadStore6() {
     }
   } catch {
   }
-  return defaultStore3();
+  return defaultStore2();
 }
-var store2 = loadStore6();
+var store2 = loadStore5();
 registerDurableHydrator(async () => {
   const snap = await loadDurableStoreSnapshot("marketing_store");
   if (!snap || typeof snap !== "object") return;
   Object.assign(store2, snap);
 });
-function saveStore6() {
+function saveStore5() {
   try {
     if (store2.events.length > MAX_EVENTS_STORED) {
       store2.events = store2.events.slice(-MAX_EVENTS_STORED);
@@ -13776,7 +13737,7 @@ function saveStore6() {
       scheduleDurableStoreSave("marketing_store", store2);
       return;
     }
-    fs11.writeFileSync(STORE_FILE5, JSON.stringify(store2, null, 2), { mode: 384 });
+    fs10.writeFileSync(STORE_FILE5, JSON.stringify(store2, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -13944,7 +13905,7 @@ function recordMarketingEvent(input) {
     shareNetwork: input.shareNetwork ? String(input.shareNetwork).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24) : void 0,
     orderValueUsd: typeof input.orderValueUsd === "number" && Number.isFinite(input.orderValueUsd) && input.orderValueUsd >= 0 ? Number(input.orderValueUsd.toFixed(2)) : void 0
   });
-  saveStore6();
+  saveStore5();
   return { ok: true, recorded: true, sessionToken };
 }
 async function subscribeNewsletter(input) {
@@ -14008,7 +13969,7 @@ async function subscribeNewsletter(input) {
   });
   record.welcomeEmailStatus = mailLog.status;
   if (!existing) store2.subscribers.push(record);
-  saveStore6();
+  saveStore5();
   const message = mailLog.status === "sent" ? "Subscription confirmed and welcome email dispatched." : mailLog.status === "not_configured" ? "Subscription consent recorded. Email provider is not configured yet, so no welcome email was sent." : "Subscription consent recorded, but the welcome email could not be delivered.";
   return {
     ok: true,
@@ -14038,7 +13999,7 @@ function unsubscribeNewsletter(input) {
   }
   sub.status = "unsubscribed";
   sub.unsubscribedAt = (/* @__PURE__ */ new Date()).toISOString();
-  saveStore6();
+  saveStore5();
   return {
     ok: true,
     statusCode: 200,
@@ -14086,7 +14047,7 @@ function recordAbandonedCartSnapshot(input) {
     store2.abandonedCarts.unshift(existing);
     if (store2.abandonedCarts.length > 500) store2.abandonedCarts.length = 500;
   }
-  saveStore6();
+  saveStore5();
   return { ok: true, recorded: true, cartId: existing.id };
 }
 function getOrCreateCustomerReferral(input) {
@@ -14107,7 +14068,7 @@ function getOrCreateCustomerReferral(input) {
     estimatedRewardUsd: 0
   };
   store2.referrals.push(profile);
-  saveStore6();
+  saveStore5();
   return profile;
 }
 function applyCustomerReferralCode(input) {
@@ -14131,7 +14092,7 @@ function applyCustomerReferralCode(input) {
       rewardUsd: 0,
       createdAt: (/* @__PURE__ */ new Date()).toISOString()
     });
-    saveStore6();
+    saveStore5();
     return { ok: false, statusCode: 400, error: "You cannot apply your own referral code." };
   }
   const already = store2.referralRedemptions.find(
@@ -14139,7 +14100,7 @@ function applyCustomerReferralCode(input) {
   );
   if (already) {
     referrer.blockedAttempts += 1;
-    saveStore6();
+    saveStore5();
     return { ok: false, statusCode: 409, error: "This account has already redeemed a referral offer." };
   }
   if (referrer.qualifiedCount >= referrer.maxRewards) {
@@ -14158,7 +14119,7 @@ function applyCustomerReferralCode(input) {
   };
   referrer.referredCount += 1;
   store2.referralRedemptions.unshift(redemption);
-  saveStore6();
+  saveStore5();
   return { ok: true, redemption, discountUsd: REFERRAL_REWARD_USD };
 }
 function validatePromoCode(input) {
@@ -14237,7 +14198,7 @@ function upsertMarketingCampaign(input) {
     existing.landingPath = cleanLanding;
     existing.notes = input.notes?.slice(0, 300);
     existing.updatedAt = now;
-    saveStore6();
+    saveStore5();
     return { ok: true, campaign: existing };
   }
   const rec = {
@@ -14258,14 +14219,14 @@ function upsertMarketingCampaign(input) {
     updatedAt: now
   };
   store2.campaigns.unshift(rec);
-  saveStore6();
+  saveStore5();
   return { ok: true, campaign: rec };
 }
 function deleteMarketingCampaign(id) {
   const before = store2.campaigns.length;
   store2.campaigns = store2.campaigns.filter((c) => c.id !== id);
   if (store2.campaigns.length !== before) {
-    saveStore6();
+    saveStore5();
     return true;
   }
   return false;
@@ -14290,7 +14251,7 @@ function upsertMarketingPromo(input) {
     existing.active = Boolean(input.active);
     existing.expiresAt = input.expiresAt ? input.expiresAt.slice(0, 24) : void 0;
     existing.updatedAt = now;
-    saveStore6();
+    saveStore5();
     return { ok: true, promo: existing };
   }
   const rec = {
@@ -14310,7 +14271,7 @@ function upsertMarketingPromo(input) {
     updatedAt: now
   };
   store2.promos.unshift(rec);
-  saveStore6();
+  saveStore5();
   return { ok: true, promo: rec };
 }
 function updateSocialProfiles(input, adminEmail) {
@@ -14330,7 +14291,7 @@ function updateSocialProfiles(input, adminEmail) {
     updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
     updatedBy: adminEmail
   };
-  saveStore6();
+  saveStore5();
   return { ok: true, socialProfiles: store2.socialProfiles };
 }
 async function triggerAbandonedCartRecovery(cartId) {
@@ -14361,7 +14322,7 @@ Estimated subtotal: $${cart.subtotalUsd.toFixed(2)} USD. Prices and availability
   cart.lastRecoveryAttemptAt = (/* @__PURE__ */ new Date()).toISOString();
   cart.lastRecoveryStatus = mail.status;
   cart.status = mail.status === "sent" ? "recovery_sent" : "recovery_queued";
-  saveStore6();
+  saveStore5();
   return { ok: true, status: mail.status, detail: mail.detail };
 }
 async function dispatchEmailCampaign(input) {
@@ -14411,7 +14372,7 @@ async function dispatchEmailCampaign(input) {
     createdAt: (/* @__PURE__ */ new Date()).toISOString()
   };
   store2.emailCampaigns.unshift(record);
-  saveStore6();
+  saveStore5();
   return { ok: true, campaign: record };
 }
 function buildMarketingAnalytics() {
@@ -14607,10 +14568,10 @@ ${urlsXml}
 
 // server/automation.ts
 import crypto10 from "node:crypto";
-import fs12 from "node:fs";
-import os11 from "node:os";
-import path12 from "node:path";
-var STORE_FILE6 = path12.join(os11.tmpdir(), "ogs-market-automation-v1.json");
+import fs11 from "node:fs";
+import os10 from "node:os";
+import path11 from "node:path";
+var STORE_FILE6 = path11.join(os10.tmpdir(), "ogs-market-automation-v1.json");
 var MAX_EXECUTIONS = 400;
 var MAX_FAILURE_ITEMS = 150;
 var IDEMPOTENCY_WINDOW_MS = 10 * 60 * 1e3;
@@ -14885,10 +14846,10 @@ function defaultWorkflows() {
     }
   ];
 }
-function loadStore7() {
+function loadStore6() {
   try {
-    if (fs12.existsSync(STORE_FILE6)) {
-      const parsed = JSON.parse(fs12.readFileSync(STORE_FILE6, "utf8"));
+    if (fs11.existsSync(STORE_FILE6)) {
+      const parsed = JSON.parse(fs11.readFileSync(STORE_FILE6, "utf8"));
       return {
         workflows: Array.isArray(parsed.workflows) && parsed.workflows.length > 0 ? parsed.workflows : defaultWorkflows(),
         executions: Array.isArray(parsed.executions) ? parsed.executions : [],
@@ -14910,7 +14871,7 @@ function loadStore7() {
     schedulerEnabled: true
   };
 }
-var store3 = loadStore7();
+var store3 = loadStore6();
 var runningWorkflowIds = /* @__PURE__ */ new Set();
 var schedulerHandle = null;
 registerDurableHydrator(async () => {
@@ -14918,7 +14879,7 @@ registerDurableHydrator(async () => {
   if (!snap || typeof snap !== "object") return;
   Object.assign(store3, snap);
 });
-function saveStore7() {
+function saveStore6() {
   try {
     if (store3.executions.length > MAX_EXECUTIONS) store3.executions.length = MAX_EXECUTIONS;
     if (store3.failureQueue.length > MAX_FAILURE_ITEMS) store3.failureQueue.length = MAX_FAILURE_ITEMS;
@@ -14930,7 +14891,7 @@ function saveStore7() {
       scheduleDurableStoreSave("automation_store", store3);
       return;
     }
-    fs12.writeFileSync(STORE_FILE6, JSON.stringify(store3, null, 2), { mode: 384 });
+    fs11.writeFileSync(STORE_FILE6, JSON.stringify(store3, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -15188,7 +15149,7 @@ async function executeWorkflow(params) {
       summary: `Duplicate execution blocked by idempotency key (${idemKey}).`
     };
     store3.executions.unshift(dupLog);
-    saveStore7();
+    saveStore6();
     return { ok: true, statusCode: 200, execution: dupLog };
   }
   if (runningWorkflowIds.has(wf.id)) {
@@ -15239,7 +15200,7 @@ async function executeWorkflow(params) {
     }
     store3.recentIdempotencyKeys[idemKey] = finishedAt;
     store3.executions.unshift(log);
-    saveStore7();
+    saveStore6();
     return { ok: true, statusCode: 200, execution: log };
   } catch (err) {
     const finishedAt = (/* @__PURE__ */ new Date()).toISOString();
@@ -15288,7 +15249,7 @@ async function executeWorkflow(params) {
       title: `Automation Failed: ${wf.name}`,
       message: `${msg} (Attempt ${attempt}/${wf.maxRetries}).`
     });
-    saveStore7();
+    saveStore6();
     return { ok: false, statusCode: 500, execution: log, error: msg };
   } finally {
     runningWorkflowIds.delete(wf.id);
@@ -15302,7 +15263,7 @@ async function retryFailureQueueItem(failureId, actor) {
   }
   if (item.attemptsUsed >= item.maxRetries) {
     item.status = "max_retries_exceeded";
-    saveStore7();
+    saveStore6();
     return {
       ok: false,
       statusCode: 400,
@@ -15325,7 +15286,7 @@ async function retryFailureQueueItem(failureId, actor) {
   } else if (nextAttempt >= item.maxRetries) {
     item.status = "max_retries_exceeded";
   }
-  saveStore7();
+  saveStore6();
   return res;
 }
 function updateWorkflowConfig(workflowId, patch) {
@@ -15353,7 +15314,7 @@ function updateWorkflowConfig(workflowId, patch) {
     wf.timeoutMs = Math.max(2e3, Math.min(6e4, Math.floor(patch.timeoutMs)));
   }
   wf.nextRunAt = wf.enabled && wf.intervalMinutes > 0 ? new Date(Date.now() + wf.intervalMinutes * 6e4).toISOString() : void 0;
-  saveStore7();
+  saveStore6();
   return { ok: true, workflow: wf };
 }
 function createApprovalRequest(params) {
@@ -15375,7 +15336,7 @@ function createApprovalRequest(params) {
     title: `Approval Required: ${item.title}`,
     message: `${item.actionCategory.replace(/_/g, " ")} requested by ${item.requestedBy}. Explicit Super Admin decision required.`
   });
-  saveStore7();
+  saveStore6();
   return item;
 }
 function decideApprovalRequest(params) {
@@ -15388,7 +15349,7 @@ function decideApprovalRequest(params) {
   item.decidedBy = params.decidedBy;
   item.decidedAt = (/* @__PURE__ */ new Date()).toISOString();
   item.decisionNote = params.decisionNote?.slice(0, 300);
-  saveStore7();
+  saveStore6();
   return { ok: true, approval: item };
 }
 function buildGroundedOperationsBriefing() {
@@ -15496,7 +15457,7 @@ function getAutomationOverview() {
 async function runDueScheduledWorkflows() {
   store3.lastSchedulerTickAt = (/* @__PURE__ */ new Date()).toISOString();
   if (!store3.schedulerEnabled) {
-    saveStore7();
+    saveStore6();
     return { checked: 0, executed: 0 };
   }
   const nowMs = Date.now();
@@ -15512,7 +15473,7 @@ async function runDueScheduledWorkflows() {
     });
     executed += 1;
   }
-  saveStore7();
+  saveStore6();
   return { checked: store3.workflows.length, executed };
 }
 function startAutomationScheduler() {
@@ -15529,10 +15490,10 @@ function startAutomationScheduler() {
 
 // server/experience.ts
 import crypto11 from "node:crypto";
-import fs13 from "node:fs";
-import os12 from "node:os";
-import path13 from "node:path";
-var STORE_FILE7 = path13.join(os12.tmpdir(), "ogs-market-experience-v1.json");
+import fs12 from "node:fs";
+import os11 from "node:os";
+import path12 from "node:path";
+var STORE_FILE7 = path12.join(os11.tmpdir(), "ogs-market-experience-v1.json");
 var LOYALTY_RULES = {
   pointsPerUsd: 10,
   pointsPerDollarDiscount: 100,
@@ -15546,10 +15507,10 @@ var LOYALTY_RULES = {
     { tier: "Platinum", minSpendUsd: 2e3 }
   ]
 };
-function loadStore8() {
+function loadStore7() {
   try {
-    if (fs13.existsSync(STORE_FILE7)) {
-      const parsed = JSON.parse(fs13.readFileSync(STORE_FILE7, "utf8"));
+    if (fs12.existsSync(STORE_FILE7)) {
+      const parsed = JSON.parse(fs12.readFileSync(STORE_FILE7, "utf8"));
       return {
         loyaltyTransactions: Array.isArray(parsed.loyaltyTransactions) ? parsed.loyaltyTransactions : [],
         rewardCodes: Array.isArray(parsed.rewardCodes) ? parsed.rewardCodes : [],
@@ -15568,13 +15529,13 @@ function loadStore8() {
     productQuestions: []
   };
 }
-var store4 = loadStore8();
+var store4 = loadStore7();
 registerDurableHydrator(async () => {
   const snap = await loadDurableStoreSnapshot("experience_store");
   if (!snap || typeof snap !== "object") return;
   Object.assign(store4, snap);
 });
-function saveStore8() {
+function saveStore7() {
   try {
     if (store4.loyaltyTransactions.length > 2e3) {
       store4.loyaltyTransactions = store4.loyaltyTransactions.slice(0, 2e3);
@@ -15586,7 +15547,7 @@ function saveStore8() {
       scheduleDurableStoreSave("experience_store", store4);
       return;
     }
-    fs13.writeFileSync(STORE_FILE7, JSON.stringify(store4, null, 2), { mode: 384 });
+    fs12.writeFileSync(STORE_FILE7, JSON.stringify(store4, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -15637,7 +15598,7 @@ function syncCustomerLoyaltyFromVerifiedPayments(userId, email) {
     newlyCreditedCount += 1;
     newlyCreditedPoints += earnPts;
   }
-  if (newlyCreditedCount > 0) saveStore8();
+  if (newlyCreditedCount > 0) saveStore7();
   return { newlyCreditedCount, newlyCreditedPoints };
 }
 function getCustomerLoyaltySummary(userId, email) {
@@ -15752,7 +15713,7 @@ function redeemCustomerLoyaltyPoints(params) {
     description: `Redeemed ${pts} pts for $${discountUsd.toFixed(2)} USD reward voucher (${code})`,
     createdAt: now.toISOString()
   });
-  saveStore8();
+  saveStore7();
   return {
     ok: true,
     reward,
@@ -15787,7 +15748,7 @@ function updateCustomerPreferences(userId, patch) {
     updatedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
   store4.preferences[userId] = updated;
-  saveStore8();
+  saveStore7();
   return updated;
 }
 function validateServerCart(input) {
@@ -15882,7 +15843,7 @@ function submitProductQuestion(params) {
     createdAt: (/* @__PURE__ */ new Date()).toISOString()
   };
   store4.productQuestions.unshift(record);
-  saveStore8();
+  saveStore7();
   return { ok: true, record };
 }
 function answerProductQuestion(params) {
@@ -15896,16 +15857,16 @@ function answerProductQuestion(params) {
   q.answeredBy = "OGS Market Support";
   q.answeredAt = (/* @__PURE__ */ new Date()).toISOString();
   q.status = "answered";
-  saveStore8();
+  saveStore7();
   return { ok: true, record: q };
 }
 
 // server/international.ts
 import crypto12 from "node:crypto";
-import fs14 from "node:fs";
-import os13 from "node:os";
-import path14 from "node:path";
-var STORE_FILE8 = path14.join(os13.tmpdir(), "ogs-market-international-v1.json");
+import fs13 from "node:fs";
+import os12 from "node:os";
+import path13 from "node:path";
+var STORE_FILE8 = path13.join(os12.tmpdir(), "ogs-market-international-v1.json");
 var VALID_MARKET_CODES = ["NG", "UK", "US"];
 var VALID_CURRENCIES3 = ["NGN", "GBP", "USD"];
 var CURRENCY_TO_MARKET2 = {
@@ -16098,7 +16059,7 @@ function buildDefaultMarkets() {
     )
   };
 }
-function defaultStore4() {
+function defaultStore3() {
   return {
     markets: buildDefaultMarkets(),
     shippingZones: buildDefaultShippingZones(),
@@ -16119,11 +16080,11 @@ function defaultStore4() {
     fxSourceMode: "open_er_api_live"
   };
 }
-function loadStore9() {
+function loadStore8() {
   try {
-    if (fs14.existsSync(STORE_FILE8)) {
-      const parsed = JSON.parse(fs14.readFileSync(STORE_FILE8, "utf8"));
-      const fallback = defaultStore4();
+    if (fs13.existsSync(STORE_FILE8)) {
+      const parsed = JSON.parse(fs13.readFileSync(STORE_FILE8, "utf8"));
+      const fallback = defaultStore3();
       const mergedMarkets = { ...fallback.markets };
       if (parsed.markets && typeof parsed.markets === "object") {
         for (const code of VALID_MARKET_CODES) {
@@ -16149,9 +16110,9 @@ function loadStore9() {
     }
   } catch {
   }
-  return defaultStore4();
+  return defaultStore3();
 }
-var store5 = loadStore9();
+var store5 = loadStore8();
 registerDurableHydrator(async () => {
   const snap = await loadDurableStoreSnapshot("international_store");
   if (!snap || typeof snap !== "object") return;
@@ -16162,7 +16123,7 @@ registerDurableHydrator(async () => {
     }
   }
 });
-function saveStore9() {
+function saveStore8() {
   try {
     if (store5.fxAuditHistory.length > 200) {
       store5.fxAuditHistory = store5.fxAuditHistory.slice(0, 200);
@@ -16171,7 +16132,7 @@ function saveStore9() {
       scheduleDurableStoreSave("international_store", store5);
       return;
     }
-    fs14.writeFileSync(STORE_FILE8, JSON.stringify(store5, null, 2), { mode: 384 });
+    fs13.writeFileSync(STORE_FILE8, JSON.stringify(store5, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -16196,7 +16157,7 @@ function recordFxAudit(snap, actor, note) {
     note
   };
   store5.fxAuditHistory.unshift(entry);
-  saveStore9();
+  saveStore8();
   return entry;
 }
 async function getActiveFxInfo(forceRefresh = false, actor = "system") {
@@ -16231,7 +16192,7 @@ async function getActiveFxInfo(forceRefresh = false, actor = "system") {
         actor,
         note: "Manual FX override snapshot logged"
       });
-      saveStore9();
+      saveStore8();
     }
     return info;
   }
@@ -16669,7 +16630,7 @@ function updateInternationalMarketConfig(rawCode, patch, adminEmail) {
   }
   m.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   m.updatedBy = adminEmail;
-  saveStore9();
+  saveStore8();
   return { ok: true, market: m, checks: evaluateMarketOperationalBlockers(code) };
 }
 function updateMarketTaxConfig(rawCode, patch, adminEmail) {
@@ -16695,7 +16656,7 @@ function updateMarketTaxConfig(rawCode, patch, adminEmail) {
   };
   m.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   m.updatedBy = adminEmail;
-  saveStore9();
+  saveStore8();
   return { ok: true, tax: m.tax };
 }
 function updateShippingZone(zoneId, patch) {
@@ -16717,7 +16678,7 @@ function updateShippingZone(zoneId, patch) {
     zone.marketCodes = patch.marketCodes.filter((c) => VALID_MARKET_CODES.includes(c));
   }
   zone.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  saveStore9();
+  saveStore8();
   return { ok: true, zone };
 }
 function upsertRegionalProductRule(productId, input, adminEmail) {
@@ -16750,7 +16711,7 @@ function upsertRegionalProductRule(productId, input, adminEmail) {
     updatedBy: adminEmail
   };
   store5.productRules[cleanId] = rule;
-  saveStore9();
+  saveStore8();
   return { ok: true, rule };
 }
 function buildInternationalAnalyticsReport() {
@@ -16849,10 +16810,10 @@ async function getAdminInternationalOverview() {
 
 // server/governance.ts
 import crypto13 from "node:crypto";
-import fs15 from "node:fs";
-import os14 from "node:os";
-import path15 from "node:path";
-var STORE_FILE9 = path15.join(os14.tmpdir(), "ogs-market-governance-v1.json");
+import fs14 from "node:fs";
+import os13 from "node:os";
+import path14 from "node:path";
+var STORE_FILE9 = path14.join(os13.tmpdir(), "ogs-market-governance-v1.json");
 var GENESIS_HASH = "0".repeat(64);
 function maskEmail4(email) {
   const clean = String(email || "").trim();
@@ -16960,7 +16921,7 @@ function makeDefaultPolicies() {
     )
   };
 }
-function defaultStore5() {
+function defaultStore4() {
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const baseAudit = {
     id: `gov_${crypto13.randomBytes(5).toString("hex")}`,
@@ -17099,11 +17060,11 @@ function defaultStore5() {
     auditChain: [{ ...baseAudit, hash: computeAuditHash(baseAudit) }]
   };
 }
-function loadStore10() {
+function loadStore9() {
   try {
-    if (fs15.existsSync(STORE_FILE9)) {
-      const parsed = JSON.parse(fs15.readFileSync(STORE_FILE9, "utf8"));
-      const fallback = defaultStore5();
+    if (fs14.existsSync(STORE_FILE9)) {
+      const parsed = JSON.parse(fs14.readFileSync(STORE_FILE9, "utf8"));
+      const fallback = defaultStore4();
       return {
         brand: parsed.brand ? { ...fallback.brand, ...parsed.brand } : fallback.brand,
         policies: parsed.policies ? { ...fallback.policies, ...parsed.policies } : fallback.policies,
@@ -17116,15 +17077,15 @@ function loadStore10() {
     }
   } catch {
   }
-  return defaultStore5();
+  return defaultStore4();
 }
-var store6 = loadStore10();
+var store6 = loadStore9();
 registerDurableHydrator(async () => {
   const snap = await loadDurableStoreSnapshot("governance_store");
   if (!snap || typeof snap !== "object") return;
   Object.assign(store6, snap);
 });
-function saveStore10() {
+function saveStore9() {
   try {
     if (store6.policyAcceptances.length > 5e3) store6.policyAcceptances = store6.policyAcceptances.slice(0, 5e3);
     if (store6.privacyRequests.length > 2e3) store6.privacyRequests = store6.privacyRequests.slice(0, 2e3);
@@ -17132,7 +17093,7 @@ function saveStore10() {
       scheduleDurableStoreSave("governance_store", store6);
       return;
     }
-    fs15.writeFileSync(STORE_FILE9, JSON.stringify(store6, null, 2), { mode: 384 });
+    fs14.writeFileSync(STORE_FILE9, JSON.stringify(store6, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -17152,7 +17113,7 @@ function appendGovernanceAudit(params) {
   };
   const entry = { ...base, hash: computeAuditHash(base) };
   store6.auditChain.push(entry);
-  saveStore10();
+  saveStore9();
   return entry;
 }
 function verifyGovernanceAuditChain() {
@@ -17197,7 +17158,7 @@ function updateBrandIdentity(patch, adminEmail) {
     updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
     updatedBy: adminEmail
   };
-  saveStore10();
+  saveStore9();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "brand_identity_updated",
@@ -17258,7 +17219,7 @@ function updatePolicyDraftOrPublish(rawSlug, input, adminEmail) {
     changeNote: String(input.changeNote || (nextStatus === "published" ? "Published policy version" : "Updated draft")).slice(0, 240)
   });
   if (policy.versions.length > 30) policy.versions = policy.versions.slice(0, 30);
-  saveStore10();
+  saveStore9();
   appendGovernanceAudit({
     actor: adminEmail,
     action: nextStatus === "published" ? "policy_published" : "policy_draft_updated",
@@ -17285,7 +17246,7 @@ function recordCustomerPolicyAcceptance(params) {
     acceptedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
   store6.policyAcceptances.unshift(acceptance);
-  saveStore10();
+  saveStore9();
   appendGovernanceAudit({
     actor: maskEmail4(params.email),
     action: "policy_accepted_by_customer",
@@ -17339,7 +17300,7 @@ function upsertComplianceRecord(input, adminEmail) {
   };
   if (existingIdx >= 0) store6.complianceRecords[existingIdx] = record;
   else store6.complianceRecords.unshift(record);
-  saveStore10();
+  saveStore9();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "compliance_record_updated",
@@ -17366,7 +17327,7 @@ function submitPrivacyRequest(params) {
     updatedAt: now
   };
   store6.privacyRequests.unshift(rec);
-  saveStore10();
+  saveStore9();
   appendGovernanceAudit({
     actor: maskEmail4(params.email),
     action: `privacy_request_${params.requestType}`,
@@ -17386,7 +17347,7 @@ function resolvePrivacyRequest(requestId, input, adminEmail) {
   rec.resolutionNote = String(input.resolutionNote || "").trim().slice(0, 400);
   rec.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   rec.resolvedBy = adminEmail;
-  saveStore10();
+  saveStore9();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "privacy_request_resolved",
@@ -17414,7 +17375,7 @@ function upsertBusinessDocument(input, adminEmail) {
   };
   if (existingIdx >= 0) store6.businessDocuments[existingIdx] = rec;
   else store6.businessDocuments.unshift(rec);
-  saveStore10();
+  saveStore9();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "business_document_updated",
@@ -17464,9 +17425,9 @@ function getGovernanceOverview() {
 }
 
 // server/infrastructure.ts
-import fs16 from "node:fs";
-import os15 from "node:os";
-import path16 from "node:path";
+import fs15 from "node:fs";
+import os14 from "node:os";
+import path15 from "node:path";
 import zlib from "node:zlib";
 var MAX_LATENCY_SAMPLES = 600;
 var startedAtMs = Date.now();
@@ -17625,12 +17586,12 @@ function updateUsageThresholds(patch) {
   return { ...thresholds };
 }
 function inspectTmpLedgers() {
-  const tmp = os15.tmpdir();
+  const tmp = os14.tmpdir();
   try {
-    const files = fs16.readdirSync(tmp).filter((f) => f.startsWith("ogs-market") && f.endsWith(".json"));
+    const files = fs15.readdirSync(tmp).filter((f) => f.startsWith("ogs-market") && f.endsWith(".json"));
     let totalBytes = 0;
     const items = files.map((f) => {
-      const stat = fs16.statSync(path16.join(tmp, f));
+      const stat = fs15.statSync(path15.join(tmp, f));
       totalBytes += stat.size;
       return { file: f, bytes: stat.size, modifiedAt: stat.mtime.toISOString() };
     });
@@ -17641,7 +17602,7 @@ function inspectTmpLedgers() {
 }
 function inspectDeploymentFiles() {
   const cwd = process.cwd();
-  const exists = (rel) => fs16.existsSync(path16.join(cwd, rel));
+  const exists = (rel) => fs15.existsSync(path15.join(cwd, rel));
   return {
     hasFirestoreRules: exists("firestore.rules"),
     hasStorageRules: exists("storage.rules"),
@@ -17733,11 +17694,11 @@ function getInfrastructureOverview() {
 }
 
 // server/pricing.ts
-import fs17 from "node:fs";
-import os16 from "node:os";
-import path17 from "node:path";
+import fs16 from "node:fs";
+import os15 from "node:os";
+import path16 from "node:path";
 var ACTIVE_CHECKOUT_CURRENCIES = ["NGN", "USD", "GBP"];
-var PRICING_FILE = path17.join(os16.tmpdir(), "ogs-market-currency-pricing-v1.json");
+var PRICING_FILE = path16.join(os15.tmpdir(), "ogs-market-currency-pricing-v1.json");
 function seedProductPrices() {
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const make = (productId, title, division, NGN, USD, GBP) => ({
@@ -17772,11 +17733,11 @@ function seedProductPrices() {
   for (const item of list) out[item.productId] = item;
   return out;
 }
-function loadStore11() {
+function loadStore10() {
   const seeds = seedProductPrices();
   try {
-    if (fs17.existsSync(PRICING_FILE)) {
-      const parsed = JSON.parse(fs17.readFileSync(PRICING_FILE, "utf8"));
+    if (fs16.existsSync(PRICING_FILE)) {
+      const parsed = JSON.parse(fs16.readFileSync(PRICING_FILE, "utf8"));
       if (parsed && parsed.products && typeof parsed.products === "object") {
         const merged = { ...seeds };
         for (const [id, rec] of Object.entries(parsed.products)) {
@@ -17810,20 +17771,20 @@ function loadStore11() {
     updatedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
 }
-var pricingStore = loadStore11();
+var pricingStore = loadStore10();
 registerDurableHydrator(async () => {
   const snap = await loadDurableStoreSnapshot("pricing");
   if (!snap?.products || typeof snap.products !== "object") return;
   pricingStore.products = { ...pricingStore.products, ...snap.products };
   if (typeof snap.updatedAt === "string") pricingStore.updatedAt = snap.updatedAt;
 });
-function saveStore11() {
+function saveStore10() {
   try {
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("pricing", pricingStore);
       return;
     }
-    fs17.writeFileSync(PRICING_FILE, JSON.stringify(pricingStore, null, 2), { mode: 384 });
+    fs16.writeFileSync(PRICING_FILE, JSON.stringify(pricingStore, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -17885,7 +17846,7 @@ function updateProductCurrencyPrices(productId, patch, adminEmail) {
   if (isDurableFirestoreReady()) {
     void setDurableDoc(SERVER_COLLECTIONS.pricing, cleanId, record);
   }
-  saveStore11();
+  saveStore10();
   return { ok: true, record };
 }
 var FALLBACK_FX_RATES_FROM_USD = {
@@ -18082,17 +18043,17 @@ async function computeAuthoritativeOrderPriceAsync(params) {
 
 // server/fraudRisk.ts
 import crypto14 from "node:crypto";
-import fs18 from "node:fs";
-import os17 from "node:os";
-import path18 from "node:path";
-var STORE_FILE10 = path18.join(os17.tmpdir(), "ogs-market-fraud-risk-v1.json");
+import fs17 from "node:fs";
+import os16 from "node:os";
+import path17 from "node:path";
+var STORE_FILE10 = path17.join(os16.tmpdir(), "ogs-market-fraud-risk-v1.json");
 function maskEmail5(email) {
   const clean = String(email || "").trim();
   const at = clean.indexOf("@");
   if (at <= 1) return "***";
   return `${clean.slice(0, 2)}***${clean.slice(at)}`;
 }
-function defaultStore6() {
+function defaultStore5() {
   return {
     cases: [],
     appeals: [],
@@ -18108,11 +18069,11 @@ function defaultStore6() {
     recentAssessments: []
   };
 }
-function loadStore12() {
+function loadStore11() {
   try {
-    if (fs18.existsSync(STORE_FILE10)) {
-      const parsed = JSON.parse(fs18.readFileSync(STORE_FILE10, "utf8"));
-      const fb = defaultStore6();
+    if (fs17.existsSync(STORE_FILE10)) {
+      const parsed = JSON.parse(fs17.readFileSync(STORE_FILE10, "utf8"));
+      const fb = defaultStore5();
       return {
         cases: Array.isArray(parsed.cases) ? parsed.cases : [],
         appeals: Array.isArray(parsed.appeals) ? parsed.appeals : [],
@@ -18122,15 +18083,15 @@ function loadStore12() {
     }
   } catch {
   }
-  return defaultStore6();
+  return defaultStore5();
 }
-var store7 = loadStore12();
+var store7 = loadStore11();
 registerDurableHydrator(async () => {
   const snap = await loadDurableStoreSnapshot("fraud_risk_store");
   if (!snap || typeof snap !== "object") return;
   Object.assign(store7, snap);
 });
-function saveStore12() {
+function saveStore11() {
   try {
     if (store7.cases.length > 500) store7.cases = store7.cases.slice(0, 500);
     if (store7.appeals.length > 500) store7.appeals = store7.appeals.slice(0, 500);
@@ -18139,7 +18100,7 @@ function saveStore12() {
       scheduleDurableStoreSave("fraud_risk_store", store7);
       return;
     }
-    fs18.writeFileSync(STORE_FILE10, JSON.stringify(store7, null, 2), { mode: 384 });
+    fs17.writeFileSync(STORE_FILE10, JSON.stringify(store7, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -18164,7 +18125,7 @@ function buildAssessment(subjectRef, reasons) {
     reasonsCount: reasons.length,
     evaluatedAt
   });
-  saveStore12();
+  saveStore11();
   return {
     score,
     level,
@@ -18262,7 +18223,7 @@ function openRiskInvestigationCase(input, actorEmail) {
     updatedAt: now
   };
   store7.cases.unshift(c);
-  saveStore12();
+  saveStore11();
   appendGovernanceAudit({
     actor: actorEmail,
     action: "fraud_case_opened",
@@ -18291,7 +18252,7 @@ function updateRiskInvestigationCase(caseId, input, adminEmail) {
     c.decidedAt = now;
   }
   c.updatedAt = now;
-  saveStore12();
+  saveStore11();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "fraud_case_updated",
@@ -18318,7 +18279,7 @@ function submitCustomerRiskAppeal(params) {
     updatedAt: now
   };
   store7.appeals.unshift(appeal);
-  saveStore12();
+  saveStore11();
   appendGovernanceAudit({
     actor: maskEmail5(params.email),
     action: "risk_appeal_submitted",
@@ -18335,7 +18296,7 @@ function resolveCustomerRiskAppeal(appealId, input, adminEmail) {
   appeal.adminResponse = String(input.adminResponse || "").trim().slice(0, 600);
   appeal.reviewedBy = adminEmail;
   appeal.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  saveStore12();
+  saveStore11();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "risk_appeal_resolved",
@@ -18417,10 +18378,10 @@ function getFraudRiskOverview() {
 
 // server/commandCentre.ts
 import crypto15 from "node:crypto";
-import fs19 from "node:fs";
-import os18 from "node:os";
-import path19 from "node:path";
-var STORE_FILE11 = path19.join(os18.tmpdir(), "ogs-market-command-centre-v1.json");
+import fs18 from "node:fs";
+import os17 from "node:os";
+import path18 from "node:path";
+var STORE_FILE11 = path18.join(os17.tmpdir(), "ogs-market-command-centre-v1.json");
 var DEFAULT_WIDGETS = [
   { id: "kpis", label: "Core Business KPIs", visible: true, order: 0 },
   { id: "operations_alerts", label: "Critical Alerts & Events", visible: true, order: 1 },
@@ -18431,7 +18392,7 @@ var DEFAULT_WIDGETS = [
   { id: "supplier_website_health", label: "Supplier & Website Health", visible: true, order: 6 },
   { id: "marketing_analytics", label: "Marketing & Risk Snapshot", visible: true, order: 7 }
 ];
-function defaultStore7() {
+function defaultStore6() {
   return {
     widgets: DEFAULT_WIDGETS.map((w) => ({ ...w })),
     approvals: [],
@@ -18450,11 +18411,11 @@ function defaultStore7() {
     }
   };
 }
-function loadStore13() {
+function loadStore12() {
   try {
-    if (fs19.existsSync(STORE_FILE11)) {
-      const parsed = JSON.parse(fs19.readFileSync(STORE_FILE11, "utf8"));
-      const fb = defaultStore7();
+    if (fs18.existsSync(STORE_FILE11)) {
+      const parsed = JSON.parse(fs18.readFileSync(STORE_FILE11, "utf8"));
+      const fb = defaultStore6();
       return {
         widgets: Array.isArray(parsed.widgets) && parsed.widgets.length > 0 ? parsed.widgets : fb.widgets,
         approvals: Array.isArray(parsed.approvals) ? parsed.approvals : [],
@@ -18471,15 +18432,15 @@ function loadStore13() {
     }
   } catch {
   }
-  return defaultStore7();
+  return defaultStore6();
 }
-var store8 = loadStore13();
+var store8 = loadStore12();
 registerDurableHydrator(async () => {
   const snap = await loadDurableStoreSnapshot("command_centre_store");
   if (!snap || typeof snap !== "object") return;
   Object.assign(store8, snap);
 });
-function saveStore13() {
+function saveStore12() {
   try {
     if (store8.approvals.length > 300) store8.approvals = store8.approvals.slice(0, 300);
     if (store8.emergency.history.length > 200) store8.emergency.history = store8.emergency.history.slice(0, 200);
@@ -18487,7 +18448,7 @@ function saveStore13() {
       scheduleDurableStoreSave("command_centre_store", store8);
       return;
     }
-    fs19.writeFileSync(STORE_FILE11, JSON.stringify(store8, null, 2), { mode: 384 });
+    fs18.writeFileSync(STORE_FILE11, JSON.stringify(store8, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -18553,7 +18514,7 @@ function updateOwnerWidgetPreferences(widgetsInput, adminEmail) {
   }
   next.sort((a, b) => a.order - b.order);
   store8.widgets = next.map((w, idx) => ({ ...w, order: idx }));
-  saveStore13();
+  saveStore12();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "owner_widget_layout_updated",
@@ -18598,7 +18559,7 @@ function createOwnerApprovalRequest(input, requestedBy) {
     status: "pending"
   };
   store8.approvals.unshift(req);
-  saveStore13();
+  saveStore12();
   appendGovernanceAudit({
     actor: req.requestedBy,
     action: "owner_approval_created",
@@ -18636,7 +18597,7 @@ function decideOwnerApprovalRequest(approvalId, input, adminEmail) {
   req.decidedAt = now;
   req.decisionNote = String(input.decisionNote || "").trim().slice(0, 400) || (input.decision === "approve" ? "Explicitly approved by Super Admin." : "Rejected by Super Admin.");
   req.executionStatus = input.decision === "approve" ? "Approval recorded. Execute the corresponding module action with server verification (no silent background mutation)." : "No action taken (rejected).";
-  saveStore13();
+  saveStore12();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "owner_approval_decided",
@@ -18760,7 +18721,7 @@ function updateEmergencyControl(input, adminEmail) {
     reason,
     detail
   });
-  saveStore13();
+  saveStore12();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "emergency_control_updated",
@@ -19080,8 +19041,8 @@ async function answerOwnerAssistantQuery(params) {
     facts.push(`Active subscriptions: ${ov.kpis.activeSubscriptionsCount}.`);
     facts.push(`Failed subscription activations: ${failedSubs.length}.`);
     facts.push(`Upcoming renewals (<=14d): ${ov.upcomingRenewals.length}.`);
-    for (const fs26 of failedSubs.slice(0, 4)) {
-      evidence.push({ label: fs26.orderRef, value: `${fs26.productTitle} \u2014 ${fs26.status}`, timestamp: fs26.updatedAt || ov.generatedAt });
+    for (const fs25 of failedSubs.slice(0, 4)) {
+      evidence.push({ label: fs25.orderRef, value: `${fs25.productTitle} \u2014 ${fs25.status}`, timestamp: fs25.updatedAt || ov.generatedAt });
     }
   } else if (/\b(payment fail|failed payment|failed transaction|declin)\b/.test(lower)) {
     const failedTxs = pay.transactions.filter((t) => t.status === "failed");
@@ -19313,10 +19274,10 @@ function markAllOwnerNotificationsRead(adminEmail) {
 
 // server/supportCrm.ts
 import crypto16 from "node:crypto";
-import fs20 from "node:fs";
-import os19 from "node:os";
-import path20 from "node:path";
-var STORE_FILE12 = path20.join(os19.tmpdir(), "ogs-market-support-crm-v1.json");
+import fs19 from "node:fs";
+import os18 from "node:os";
+import path19 from "node:path";
+var STORE_FILE12 = path19.join(os18.tmpdir(), "ogs-market-support-crm-v1.json");
 function isUsableSecret2(v) {
   const s = (v || "").trim();
   return Boolean(s && !s.startsWith("MY_") && s.length >= 8);
@@ -19441,7 +19402,7 @@ function seedKnowledgeBase() {
     }
   ];
 }
-function defaultStore8() {
+function defaultStore7() {
   return {
     threads: [],
     kbArticles: seedKnowledgeBase(),
@@ -19450,11 +19411,11 @@ function defaultStore8() {
     preferences: {}
   };
 }
-function loadStore14() {
+function loadStore13() {
   try {
-    if (fs20.existsSync(STORE_FILE12)) {
-      const parsed = JSON.parse(fs20.readFileSync(STORE_FILE12, "utf8"));
-      const fb = defaultStore8();
+    if (fs19.existsSync(STORE_FILE12)) {
+      const parsed = JSON.parse(fs19.readFileSync(STORE_FILE12, "utf8"));
+      const fb = defaultStore7();
       return {
         threads: Array.isArray(parsed.threads) ? parsed.threads : [],
         kbArticles: Array.isArray(parsed.kbArticles) && parsed.kbArticles.length > 0 ? parsed.kbArticles : fb.kbArticles,
@@ -19465,15 +19426,15 @@ function loadStore14() {
     }
   } catch {
   }
-  return defaultStore8();
+  return defaultStore7();
 }
-var store9 = loadStore14();
+var store9 = loadStore13();
 registerDurableHydrator(async () => {
   const snap = await loadDurableStoreSnapshot("support_crm_store");
   if (!snap || typeof snap !== "object") return;
   Object.assign(store9, snap);
 });
-function saveStore14() {
+function saveStore13() {
   try {
     if (store9.threads.length > 400) store9.threads = store9.threads.slice(0, 400);
     if (store9.processedWebhookIds.length > 1e3) store9.processedWebhookIds = store9.processedWebhookIds.slice(0, 1e3);
@@ -19482,7 +19443,7 @@ function saveStore14() {
       scheduleDurableStoreSave("support_crm_store", store9);
       return;
     }
-    fs20.writeFileSync(STORE_FILE12, JSON.stringify(store9, null, 2), { mode: 384 });
+    fs19.writeFileSync(STORE_FILE12, JSON.stringify(store9, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -19604,7 +19565,7 @@ function upsertKnowledgeBaseArticle(input, adminEmail) {
     };
     store9.kbArticles.unshift(article);
   }
-  saveStore14();
+  saveStore13();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "support_kb_updated",
@@ -19618,7 +19579,7 @@ function deleteKnowledgeBaseArticle(id, adminEmail) {
   const idx = store9.kbArticles.findIndex((a) => a.id === id);
   if (idx === -1) return { ok: false, statusCode: 404, error: "Knowledge base article not found." };
   const [removed] = store9.kbArticles.splice(idx, 1);
-  saveStore14();
+  saveStore13();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "support_kb_updated",
@@ -19759,7 +19720,7 @@ function createOrAppendOmnichannelThread(input) {
   thread.lastMessageAt = now;
   thread.updatedAt = now;
   if (input.dedupeKey) store9.dedupeKeys.unshift(input.dedupeKey);
-  saveStore14();
+  saveStore13();
   if (cleanMsg.promptInjectionDetected) {
     appendGovernanceAudit({
       actor: thread.customerEmailMasked,
@@ -19816,7 +19777,7 @@ async function adminReplyToThread(threadId, input, adminEmail) {
   thread.assignedStatus = "waiting_customer";
   thread.lastMessageAt = now;
   thread.updatedAt = now;
-  saveStore14();
+  saveStore13();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "support_reply_sent",
@@ -19841,7 +19802,7 @@ function updateSupportThreadMeta(threadId, input, adminEmail) {
   if (input.category) thread.category = input.category;
   if (input.assignedStatus) thread.assignedStatus = input.assignedStatus;
   thread.updatedAt = now;
-  saveStore14();
+  saveStore13();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "support_thread_updated",
@@ -19890,7 +19851,7 @@ function recordCustomerCsat(params) {
   thread.csatComment = String(params.comment || "").trim().slice(0, 400);
   thread.csatSubmittedAt = (/* @__PURE__ */ new Date()).toISOString();
   thread.updatedAt = thread.csatSubmittedAt;
-  saveStore14();
+  saveStore13();
   return { ok: true, ticketRef: thread.ticketRef, csatRating: thread.csatRating };
 }
 function verifyWhatsAppChallenge(params) {
@@ -19936,7 +19897,7 @@ function processInboundSupportWebhook(params) {
     providerMessageId: id || void 0,
     dedupeKey: id ? `wh:${params.channel}:${id}` : void 0
   });
-  saveStore14();
+  saveStore13();
   appendGovernanceAudit({
     actor: `${params.channel}_webhook`,
     action: "support_channel_webhook",
@@ -20188,10 +20149,10 @@ ${JSON.stringify(kbMatches.map((k) => ({ title: k.title, answer: k.answer })))}`
 
 // server/productIntelligence.ts
 import crypto17 from "node:crypto";
-import fs21 from "node:fs";
-import os20 from "node:os";
-import path21 from "node:path";
-var STORE_FILE13 = path21.join(os20.tmpdir(), "ogs-market-product-intel-v1.json");
+import fs20 from "node:fs";
+import os19 from "node:os";
+import path20 from "node:path";
+var STORE_FILE13 = path20.join(os19.tmpdir(), "ogs-market-product-intel-v1.json");
 var SUPPORTED_MARKETS = ["NG", "UK", "US"];
 var KNOWN_TAXONOMY = {
   physical: [
@@ -20239,7 +20200,7 @@ var SYNONYM_GROUPS = [
 var ALLOWED_IMAGE_EXT = /* @__PURE__ */ new Set([".jpg", ".jpeg", ".png", ".webp", ".avif"]);
 var ALLOWED_IMAGE_MIME = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
 var MAX_MEDIA_BYTES = 5 * 1024 * 1024;
-function defaultStore9() {
+function defaultStore8() {
   return {
     version: 1,
     products: [],
@@ -20249,11 +20210,11 @@ function defaultStore9() {
     searchQueryLogs: []
   };
 }
-var store10 = loadStore15();
-function loadStore15() {
+var store10 = loadStore14();
+function loadStore14() {
   try {
-    if (fs21.existsSync(STORE_FILE13)) {
-      const raw = JSON.parse(fs21.readFileSync(STORE_FILE13, "utf8"));
+    if (fs20.existsSync(STORE_FILE13)) {
+      const raw = JSON.parse(fs20.readFileSync(STORE_FILE13, "utf8"));
       if (raw && raw.version === 1 && Array.isArray(raw.products)) {
         return {
           version: 1,
@@ -20268,22 +20229,22 @@ function loadStore15() {
   } catch (err) {
     console.error("ProductIntel store load fallback:", err instanceof Error ? err.message : err);
   }
-  return defaultStore9();
+  return defaultStore8();
 }
 registerDurableHydrator(async () => {
   const snap = await loadDurableStoreSnapshot("product_intel_store");
   if (!snap || typeof snap !== "object") return;
   Object.assign(store10, snap);
 });
-function saveStore15() {
+function saveStore14() {
   try {
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("product_intel_store", store10);
       return;
     }
     const tmp = `${STORE_FILE13}.${process.pid}.tmp`;
-    fs21.writeFileSync(tmp, JSON.stringify(store10, null, 2), { mode: 384 });
-    fs21.renameSync(tmp, STORE_FILE13);
+    fs20.writeFileSync(tmp, JSON.stringify(store10, null, 2), { mode: 384 });
+    fs20.renameSync(tmp, STORE_FILE13);
   } catch (err) {
     console.error("ProductIntel store save failed:", err instanceof Error ? err.message : err);
   }
@@ -20353,7 +20314,7 @@ function validateMediaAssetInput(input) {
   if (sizeBytes !== void 0 && (sizeBytes <= 0 || sizeBytes > MAX_MEDIA_BYTES)) {
     return { ok: false, error: `Image size must be between 1 byte and ${MAX_MEDIA_BYTES / (1024 * 1024)} MB.` };
   }
-  const ext = path21.extname(lowerPath);
+  const ext = path20.extname(lowerPath);
   const hintParts = [];
   if (ext && !ALLOWED_IMAGE_EXT.has(ext) && !rawUrl.startsWith("data:") && !rawUrl.includes("lh3.googleusercontent.com")) {
     hintParts.push("Consider converting to WebP/AVIF for faster storefront loading.");
@@ -20769,7 +20730,7 @@ function createManagedProduct(input, actorEmail) {
     isTestRecord: Boolean(input.isTestRecord)
   };
   store10.products.unshift(product);
-  saveStore15();
+  saveStore14();
   appendGovernanceAudit({
     actor: actorEmail,
     action: "product_intel_created",
@@ -20868,7 +20829,7 @@ function updateManagedProduct(productId, patch, actorEmail) {
   }
   product.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   product.updatedBy = actorEmail;
-  saveStore15();
+  saveStore14();
   appendGovernanceAudit({
     actor: actorEmail,
     action: patch.approvalStatus === "archived" ? "product_intel_archived" : "product_intel_updated",
@@ -20926,7 +20887,7 @@ function updateManagedProductPricing(productId, params, actorEmail) {
   product.priceHistory = product.priceHistory.slice(0, 50);
   product.updatedAt = entry.changedAt;
   product.updatedBy = actorEmail;
-  saveStore15();
+  saveStore14();
   appendGovernanceAudit({
     actor: actorEmail,
     action: "product_intel_pricing_updated",
@@ -20954,7 +20915,7 @@ function updateManagedProductMedia(productId, mediaItems, actorEmail) {
   product.media = validated.map((item, idx) => ({ ...item, order: idx }));
   product.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   product.updatedBy = actorEmail;
-  saveStore15();
+  saveStore14();
   appendGovernanceAudit({
     actor: actorEmail,
     action: "product_intel_media_updated",
@@ -21017,7 +20978,7 @@ function saveAiDraftToProduct(productId, draft) {
   if (!product) return null;
   product.pendingAiDraft = draft;
   product.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  saveStore15();
+  saveStore14();
   return product;
 }
 function applyApprovedAiDraft(productId, actorEmail, approve) {
@@ -21037,7 +20998,7 @@ function applyApprovedAiDraft(productId, actorEmail, approve) {
   product.pendingAiDraft = void 0;
   product.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   product.updatedBy = actorEmail;
-  saveStore15();
+  saveStore14();
   appendGovernanceAudit({
     actor: actorEmail,
     action: "product_intel_ai_generated",
@@ -21067,7 +21028,7 @@ function approveCategorySuggestion(productId, actorEmail, decision, override) {
   }
   product.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   product.updatedBy = actorEmail;
-  saveStore15();
+  saveStore14();
   appendGovernanceAudit({
     actor: actorEmail,
     action: "product_intel_category_approved",
@@ -21291,7 +21252,7 @@ function stageProductImportBatch(params, actorEmail) {
   };
   store10.importBatches.unshift(batch);
   store10.importBatches = store10.importBatches.slice(0, 40);
-  saveStore15();
+  saveStore14();
   appendGovernanceAudit({
     actor: actorEmail,
     action: "product_intel_imported",
@@ -21309,7 +21270,7 @@ function decideImportBatch(batchId, decision, actorEmail, skipDuplicates = true)
   }
   if (decision === "reject") {
     batch.status = "rejected";
-    saveStore15();
+    saveStore14();
     return { ok: true, batch, createdCount: 0, skippedCount: batch.totalRows };
   }
   let createdCount = 0;
@@ -21357,7 +21318,7 @@ function decideImportBatch(batchId, decision, actorEmail, skipDuplicates = true)
     else skippedCount++;
   }
   batch.status = "committed";
-  saveStore15();
+  saveStore14();
   appendGovernanceAudit({
     actor: actorEmail,
     action: "product_intel_approved",
@@ -21490,7 +21451,7 @@ function smartDiscoverProducts(params) {
       at: (/* @__PURE__ */ new Date()).toISOString()
     });
     store10.searchQueryLogs = store10.searchQueryLogs.slice(0, 100);
-    saveStore15();
+    saveStore14();
   }
   const suggestions = Array.from(
     new Set(
@@ -21614,7 +21575,7 @@ function trackProductEvent(params) {
   else if (params.eventType === "add_to_cart") p.addToCartCount += 1;
   else if (params.eventType === "purchase") p.purchases += 1;
   else if (params.eventType === "refund") p.refunds += 1;
-  saveStore15();
+  saveStore14();
 }
 function getAdminProductIntelOverview() {
   const fx = getActiveFxInfoSync();
@@ -21747,7 +21708,7 @@ function deleteTestOrDraftProduct(productId, actorEmail) {
   }
   store10.products.splice(idx, 1);
   delete store10.performance[productId];
-  saveStore15();
+  saveStore14();
   appendGovernanceAudit({
     actor: actorEmail,
     action: "product_intel_archived",
@@ -21760,10 +21721,10 @@ function deleteTestOrDraftProduct(productId, actorEmail) {
 
 // server/pushNotifications.ts
 import crypto18 from "node:crypto";
-import fs22 from "node:fs";
-import os21 from "node:os";
-import path22 from "node:path";
-var STORE_FILE14 = path22.join(os21.tmpdir(), "ogs-market-push-v1.json");
+import fs21 from "node:fs";
+import os20 from "node:os";
+import path21 from "node:path";
+var STORE_FILE14 = path21.join(os20.tmpdir(), "ogs-market-push-v1.json");
 var DEFAULT_PUSH_PREFERENCES = {
   orders: true,
   payments: true,
@@ -21782,9 +21743,20 @@ var ALLOWED_PUSH_HOST_PATTERNS = [
   "push.api.opera.com",
   "android.googleapis.com"
 ];
+var EPHEMERAL_DEV_PUSH_KEY = crypto18.randomBytes(32);
 function getEncKey() {
-  const secret = (process.env.PUSH_SUB_ENC_KEY || process.env.ADMIN_SECURITY_SECRET || "ogs-local-ephemeral-push-enc").trim();
-  return crypto18.createHash("sha256").update(`ogs-push:${secret}`).digest();
+  const configured = (process.env.PUSH_SUB_ENC_KEY || process.env.ADMIN_SECURITY_SECRET || "").trim();
+  if (configured.length >= 16 && !configured.startsWith("MY_")) {
+    return crypto18.createHash("sha256").update(`ogs-push:${configured}`).digest();
+  }
+  const saJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (saJson.length >= 32 && !saJson.startsWith("MY_")) {
+    return crypto18.createHash("sha256").update(`ogs-push-sa:${saJson}`).digest();
+  }
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    throw new Error("PUSH_SUB_ENC_KEY or ADMIN_SECURITY_SECRET is required in production.");
+  }
+  return EPHEMERAL_DEV_PUSH_KEY;
 }
 function encryptEndpoint(endpoint) {
   const iv = crypto18.randomBytes(12);
@@ -21793,10 +21765,10 @@ function encryptEndpoint(endpoint) {
   const tag = cipher.getAuthTag();
   return `${iv.toString("hex")}:${tag.toString("hex")}:${ct.toString("hex")}`;
 }
-function loadStore16() {
+function loadStore15() {
   try {
-    if (fs22.existsSync(STORE_FILE14)) {
-      const parsed = JSON.parse(fs22.readFileSync(STORE_FILE14, "utf8"));
+    if (fs21.existsSync(STORE_FILE14)) {
+      const parsed = JSON.parse(fs21.readFileSync(STORE_FILE14, "utf8"));
       if (parsed && parsed.version === 1 && Array.isArray(parsed.subscriptions)) {
         return {
           version: 1,
@@ -21809,7 +21781,7 @@ function loadStore16() {
   }
   return { version: 1, subscriptions: [], queuedEvents: [] };
 }
-var store11 = loadStore16();
+var store11 = loadStore15();
 registerDurableHydrator(async () => {
   const snap = await loadDurableStoreSnapshot("push_notifications_store");
   if (!snap || typeof snap !== "object") return;
@@ -21819,15 +21791,15 @@ registerDurableHydrator(async () => {
     queuedEvents: Array.isArray(snap.queuedEvents) ? snap.queuedEvents : store11.queuedEvents
   };
 });
-function saveStore16() {
+function saveStore15() {
   try {
     if (isDurableFirestoreReady()) {
       scheduleDurableStoreSave("push_notifications_store", store11);
       return;
     }
     const tmp = `${STORE_FILE14}.${process.pid}.tmp`;
-    fs22.writeFileSync(tmp, JSON.stringify(store11, null, 2), { mode: 384 });
-    fs22.renameSync(tmp, STORE_FILE14);
+    fs21.writeFileSync(tmp, JSON.stringify(store11, null, 2), { mode: 384 });
+    fs21.renameSync(tmp, STORE_FILE14);
   } catch (err) {
     console.error("Push store save error:", err instanceof Error ? err.message : err);
   }
@@ -21904,7 +21876,7 @@ function upsertUserPushSubscription(params) {
     existing.updatedAt = now;
     existing.endpointEncrypted = encryptEndpoint(ep.url.href);
     existing.keysPresent = { p256dh: true, auth: true };
-    saveStore16();
+    saveStore15();
     return {
       ok: true,
       subscriptionId: existing.id,
@@ -21927,7 +21899,7 @@ function upsertUserPushSubscription(params) {
     updatedAt: now
   };
   store11.subscriptions.push(created);
-  saveStore16();
+  saveStore15();
   return {
     ok: true,
     subscriptionId: created.id,
@@ -21957,7 +21929,7 @@ function updateUserPushPreferences(params) {
     }
     s.updatedAt = now;
   }
-  saveStore16();
+  saveStore15();
   return getUserPushSettings(params.userId);
 }
 function disableAllUserPushSubscriptions(userId) {
@@ -21971,7 +21943,7 @@ function disableAllUserPushSubscriptions(userId) {
       disabledCount++;
     }
   }
-  saveStore16();
+  saveStore15();
   return { ok: true, disabledCount };
 }
 function getAdminPushOverview() {
@@ -21988,10 +21960,10 @@ function getAdminPushOverview() {
 }
 
 // server/launchReadiness.ts
-import fs23 from "node:fs";
-import os22 from "node:os";
-import path23 from "node:path";
-var STORE_FILE15 = path23.join(os22.tmpdir(), "ogs-market-launch-control-v1.json");
+import fs22 from "node:fs";
+import os21 from "node:os";
+import path22 from "node:path";
+var STORE_FILE15 = path22.join(os21.tmpdir(), "ogs-market-launch-control-v1.json");
 function defaultState() {
   return {
     mode: "restricted_beta",
@@ -22011,8 +21983,8 @@ function defaultState() {
 }
 function loadState() {
   try {
-    if (fs23.existsSync(STORE_FILE15)) {
-      const parsed = JSON.parse(fs23.readFileSync(STORE_FILE15, "utf8"));
+    if (fs22.existsSync(STORE_FILE15)) {
+      const parsed = JSON.parse(fs22.readFileSync(STORE_FILE15, "utf8"));
       const fb = defaultState();
       const validModes = ["admin_only", "restricted_beta", "limited_public", "full_public"];
       const mode = parsed.mode && validModes.includes(parsed.mode) ? parsed.mode : fb.mode;
@@ -22048,7 +22020,7 @@ function saveState() {
       scheduleDurableStoreSave("launch_readiness_store", launchState);
       return;
     }
-    fs23.writeFileSync(STORE_FILE15, JSON.stringify(launchState, null, 2), { mode: 384 });
+    fs22.writeFileSync(STORE_FILE15, JSON.stringify(launchState, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -22316,11 +22288,11 @@ function getProductionReadinessOverview() {
 
 // server/betaLaunch.ts
 import crypto19 from "node:crypto";
-import fs24 from "node:fs";
-import os23 from "node:os";
-import path24 from "node:path";
-var STORE_FILE16 = path24.join(os23.tmpdir(), "ogs-market-beta-store-v1.json");
-function defaultStore10() {
+import fs23 from "node:fs";
+import os22 from "node:os";
+import path23 from "node:path";
+var STORE_FILE16 = path23.join(os22.tmpdir(), "ogs-market-beta-store-v1.json");
+function defaultStore9() {
   return {
     config: {
       betaEnabled: true,
@@ -22337,11 +22309,11 @@ function defaultStore10() {
     communications: []
   };
 }
-function loadStore17() {
+function loadStore16() {
   try {
-    if (fs24.existsSync(STORE_FILE16)) {
-      const parsed = JSON.parse(fs24.readFileSync(STORE_FILE16, "utf8"));
-      const fb = defaultStore10();
+    if (fs23.existsSync(STORE_FILE16)) {
+      const parsed = JSON.parse(fs23.readFileSync(STORE_FILE16, "utf8"));
+      const fb = defaultStore9();
       return {
         config: parsed.config ? { ...fb.config, ...parsed.config } : fb.config,
         members: Array.isArray(parsed.members) ? parsed.members : [],
@@ -22352,15 +22324,15 @@ function loadStore17() {
     }
   } catch {
   }
-  return defaultStore10();
+  return defaultStore9();
 }
-var store12 = loadStore17();
+var store12 = loadStore16();
 registerDurableHydrator(async () => {
   const snap = await loadDurableStoreSnapshot("beta_launch_store");
   if (!snap || typeof snap !== "object") return;
   Object.assign(store12, snap);
 });
-function saveStore17() {
+function saveStore16() {
   try {
     if (store12.members.length > 500) store12.members = store12.members.slice(0, 500);
     if (store12.feedback.length > 500) store12.feedback = store12.feedback.slice(0, 500);
@@ -22370,7 +22342,7 @@ function saveStore17() {
       scheduleDurableStoreSave("beta_launch_store", store12);
       return;
     }
-    fs24.writeFileSync(STORE_FILE16, JSON.stringify(store12, null, 2), { mode: 384 });
+    fs23.writeFileSync(STORE_FILE16, JSON.stringify(store12, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -22542,7 +22514,7 @@ function saveCustomerOnboarding(params) {
     member.lastActiveAt = now;
     if (params.displayName) member.displayName = cleanStr(params.displayName, 120);
   }
-  saveStore17();
+  saveStore16();
   return { ok: true, member };
 }
 function requestBetaAccess(params) {
@@ -22553,7 +22525,7 @@ function requestBetaAccess(params) {
   const existing = store12.members.find((m) => m.userId === params.userId || m.email === email);
   if (existing) {
     existing.lastActiveAt = (/* @__PURE__ */ new Date()).toISOString();
-    saveStore17();
+    saveStore16();
     return { ok: true, alreadyRegistered: true, member: existing };
   }
   if (!store12.config.registrationOpen) {
@@ -22583,7 +22555,7 @@ function requestBetaAccess(params) {
     lastActiveAt: now
   };
   store12.members.unshift(member);
-  saveStore17();
+  saveStore16();
   return { ok: true, alreadyRegistered: false, member };
 }
 function submitBetaFeedback(params) {
@@ -22622,7 +22594,7 @@ function submitBetaFeedback(params) {
     updatedAt: now
   };
   store12.feedback.unshift(item);
-  saveStore17();
+  saveStore16();
   return { ok: true, feedback: item };
 }
 function listCustomerOwnFeedback(userId) {
@@ -22667,7 +22639,7 @@ function updateBetaFeedbackByAdmin(id, patch, adminEmail) {
     });
   }
   item.updatedAt = now;
-  saveStore17();
+  saveStore16();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "beta_feedback_updated",
@@ -22689,7 +22661,7 @@ function updateBetaConfig(input, adminEmail) {
     store12.config.betaEnabled = false;
     store12.config.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
     store12.config.updatedBy = adminEmail;
-    saveStore17();
+    saveStore16();
     updateLaunchControl({ mode: "limited_public", explicitConfirmation: true }, adminEmail);
     appendGovernanceAudit({
       actor: adminEmail,
@@ -22713,7 +22685,7 @@ function updateBetaConfig(input, adminEmail) {
   }
   store12.config.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   store12.config.updatedBy = adminEmail;
-  saveStore17();
+  saveStore16();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "beta_config_updated",
@@ -22760,7 +22732,7 @@ function decideBetaMember(userId, decision, note, adminEmail) {
     actor: adminEmail,
     note: `Beta member ${member.email} -> ${member.status}`
   });
-  saveStore17();
+  saveStore16();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "beta_member_decided",
@@ -22804,7 +22776,7 @@ function createBetaIncident(input, adminEmail) {
     updatedAt: now
   };
   store12.incidents.unshift(incident);
-  saveStore17();
+  saveStore16();
   appendGovernanceAudit({
     actor: adminEmail,
     action: "beta_incident_created",
@@ -22845,7 +22817,7 @@ function updateBetaIncident(id, patch, adminEmail) {
     status: inc.status
   });
   inc.updatedAt = now;
-  saveStore17();
+  saveStore16();
   return { ok: true, incident: inc };
 }
 function recordBetaAnnouncement(params, adminEmail) {
@@ -22867,7 +22839,7 @@ function recordBetaAnnouncement(params, adminEmail) {
     note: emailStatus.configured ? `Targeted ${eligible.length} eligible beta customer(s). Wire bulk sender template before live dispatch.` : `RESEND_API_KEY unset \u2014 logged announcement for ${eligible.length} eligible customer(s) without sending.`
   };
   store12.communications.unshift(entry);
-  saveStore17();
+  saveStore16();
   return { ok: true, communication: entry };
 }
 function getAdminBetaOverview() {
@@ -22971,21 +22943,21 @@ function buildBetaReportCsv() {
 }
 
 // server.ts
-var __filename2 = typeof import.meta !== "undefined" && import.meta.url ? fileURLToPath2(import.meta.url) : path25.resolve(process.cwd(), "server.ts");
-var __dirname2 = path25.dirname(__filename2);
+var __filename2 = typeof import.meta !== "undefined" && import.meta.url ? fileURLToPath2(import.meta.url) : path24.resolve(process.cwd(), "server.ts");
+var __dirname2 = path24.dirname(__filename2);
 var PORT = Number(process.env.PORT || 3e3);
 var isProduction = process.env.NODE_ENV === "production";
 var DEFAULT_SUPER_ADMIN_EMAIL = "olamidegraphicstudio@gmail.com";
 var SUPER_ADMIN_EMAIL = ((process.env.SUPER_ADMIN_EMAIL || "").trim() || DEFAULT_SUPER_ADMIN_EMAIL).toLowerCase();
 function loadFirebaseProjectId() {
   const candidates = [
-    path25.resolve(__dirname2, "firebase-applet-config.json"),
-    path25.resolve(process.cwd(), "firebase-applet-config.json")
+    path24.resolve(__dirname2, "firebase-applet-config.json"),
+    path24.resolve(process.cwd(), "firebase-applet-config.json")
   ];
   for (const cfgPath of candidates) {
     try {
-      if (!fs25.existsSync(cfgPath)) continue;
-      const raw = fs25.readFileSync(cfgPath, "utf8");
+      if (!fs24.existsSync(cfgPath)) continue;
+      const raw = fs24.readFileSync(cfgPath, "utf8");
       const parsed = JSON.parse(raw);
       if (parsed.projectId && parsed.projectId !== "remixed-project-id") {
         return parsed.projectId;
@@ -23042,10 +23014,50 @@ async function resolveOptionalUser(req) {
     return null;
   }
 }
-function isElevatedSuperAdminRequest(req, decoded) {
+async function isElevatedSuperAdminRequest(req, decoded) {
   const idCheck = evaluateSuperAdminIdentity(decoded, SUPER_ADMIN_EMAIL);
   if (!idCheck.authorized) return false;
-  return Boolean(getActiveAdminSession(req, decoded.uid, true));
+  try {
+    return Boolean(await getActiveAdminSession(req, decoded.uid, true));
+  } catch (err) {
+    if (isAdminStorageError(err)) {
+      console.error(`[admin-security] Elevated session check failed closed: ${err.message}`);
+      return false;
+    }
+    throw err;
+  }
+}
+function handleAdminAuthError(res, err, context) {
+  if (res.headersSent) return;
+  if (isAdminStorageError(err)) {
+    res.status(503).json({
+      ok: false,
+      verified: false,
+      code: err.code,
+      error: err.message,
+      message: err.message
+    });
+    return;
+  }
+  if (err instanceof AdminPinPepperMismatchError) {
+    res.status(500).json({
+      ok: false,
+      verified: false,
+      code: err.code,
+      error: err.message,
+      message: err.message
+    });
+    return;
+  }
+  const msg = err instanceof Error ? err.message : "Unexpected administrator authentication error.";
+  console.error(`[admin-auth] ${context} error: ${msg}`);
+  res.status(500).json({
+    ok: false,
+    verified: false,
+    code: "ADMIN_AUTH_ERROR",
+    error: isProduction ? "An internal server error occurred. Please try again later." : msg,
+    message: isProduction ? "An internal server error occurred. Please try again later." : msg
+  });
 }
 async function requireAdminIdentityOnly(req, res, next) {
   const authHeader = req.headers.authorization || "";
@@ -23136,47 +23148,58 @@ async function requireAdminIdentityOnly(req, res, next) {
   }
 }
 async function requireVerifiedAdmin(req, res, next) {
-  await requireAdminIdentityOnly(req, res, () => {
-    const decoded = req.decodedToken;
-    const session = getActiveAdminSession(req, decoded.uid, true);
-    if (!session) {
-      res.status(401).json({
-        code: "ADMIN_SESSION_REQUIRED",
-        pinConfigured: isPinConfigured(),
-        error: isPinConfigured() ? "Super Admin 4-digit PIN verification required to access administrator endpoints." : "Complete initial 4-digit Super Admin PIN setup to unlock administrator endpoints."
-      });
-      return;
+  await requireAdminIdentityOnly(req, res, async () => {
+    try {
+      const decoded = req.decodedToken;
+      const session = await getActiveAdminSession(req, decoded.uid, true);
+      if (!session) {
+        res.status(401).json({
+          code: "ADMIN_SESSION_REQUIRED",
+          authMode: "google_only",
+          error: "Active Super Admin Google session required. Please sign in with your authorised Google account."
+        });
+        return;
+      }
+      if (!validateCsrfRequest(req, session)) {
+        await recordSecurityAuditAsync({
+          eventType: "csrf_blocked",
+          severity: "high",
+          actorEmail: decoded.email || "super-admin",
+          req,
+          detail: `Blocked state-changing admin request lacking valid CSRF/Origin check on ${req.path}.`
+        }).catch(() => {
+        });
+        res.status(403).json({
+          code: "CSRF_BLOCKED",
+          error: "Cross-site request validation failed."
+        });
+        return;
+      }
+      req.adminSession = session;
+      next();
+    } catch (err) {
+      handleAdminAuthError(res, err, `requireVerifiedAdmin:${req.path}`);
     }
-    if (!validateCsrfRequest(req, session)) {
-      recordSecurityAudit({
-        eventType: "csrf_blocked",
-        severity: "high",
-        actorEmail: decoded.email || "super-admin",
-        req,
-        detail: `Blocked state-changing admin request lacking valid CSRF/Origin check on ${req.path}.`
-      });
-      res.status(403).json({
-        code: "CSRF_BLOCKED",
-        error: "Cross-site request validation failed."
-      });
-      return;
-    }
-    req.adminSession = session;
-    next();
   });
 }
 async function requireStepUpAdmin(req, res, next) {
-  await requireVerifiedAdmin(req, res, () => {
-    const session = req.adminSession;
-    if (!isSessionStepUpFresh(session)) {
-      res.status(403).json({
-        code: "STEP_UP_REQUIRED",
-        mfaEnrolled: hasStrongMfaEnrolled(),
-        error: "High-risk administrator action requires fresh reauthentication (PIN or Authenticator/Passkey)."
-      });
-      return;
+  await requireVerifiedAdmin(req, res, async () => {
+    try {
+      const session = req.adminSession;
+      const decoded = req.decodedToken;
+      if (!isFreshGoogleAuth(decoded) && !isSessionStepUpFresh(session)) {
+        res.status(403).json({
+          code: "STEP_UP_REQUIRED",
+          authMode: "google_only",
+          reauthRequired: "google",
+          error: "High-risk administrator action requires fresh Google sign-in within the last 10 minutes."
+        });
+        return;
+      }
+      next();
+    } catch (err) {
+      handleAdminAuthError(res, err, `requireStepUpAdmin:${req.path}`);
     }
-    next();
   });
 }
 var recentServerErrors = [];
@@ -23193,6 +23216,30 @@ function recordServerError(endpoint, status, message) {
 }
 function registerSafeErrorHandler(targetApp) {
   targetApp.use((err, req, res, _next) => {
+    if (isAdminStorageError(err)) {
+      recordServerError(req.path, 503, err.message);
+      if (res.headersSent) return;
+      res.status(503).json({
+        ok: false,
+        verified: false,
+        code: err.code,
+        error: err.message,
+        message: err.message
+      });
+      return;
+    }
+    if (err instanceof AdminPinPepperMismatchError) {
+      recordServerError(req.path, 500, err.message);
+      if (res.headersSent) return;
+      res.status(500).json({
+        ok: false,
+        verified: false,
+        code: err.code,
+        error: err.message,
+        message: err.message
+      });
+      return;
+    }
     const message = err instanceof Error ? err.message : "Unexpected server error";
     console.error(`[SERVER_ERROR] ${req.method} ${req.path}:`, message);
     recordServerError(req.path, 500, message);
@@ -23248,11 +23295,12 @@ function createApiApp(options = {}) {
         return;
       }
       const clientIp = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
-      const isAuthSensitive = req.path.startsWith("/api/admin/auth/pin") || req.path.startsWith("/api/admin/auth/totp");
+      const isAuthSensitive = req.path.startsWith("/api/admin/auth/google") || req.path.startsWith("/api/admin/auth/step-up") || req.path.startsWith("/api/admin/auth/pin") || req.path.startsWith("/api/admin/auth/totp");
+      const isPublicAi = req.path === "/api/ai/assistant";
       const isAdminApi = req.path.startsWith("/api/admin/") || req.path.startsWith("/api/ai/admin-insights");
       const rl = checkRateLimit(
-        `${isAuthSensitive ? "pin" : isAdminApi ? "admin" : "api"}:${clientIp}`,
-        isAuthSensitive ? 20 : isAdminApi ? 180 : 300,
+        `${isAuthSensitive ? "auth" : isPublicAi ? "ai" : isAdminApi ? "admin" : "api"}:${clientIp}`,
+        isAuthSensitive || isPublicAi ? 20 : isAdminApi ? 180 : 300,
         6e4
       );
       if (!rl.allowed) {
@@ -23662,7 +23710,7 @@ ${userMsg}
       return;
     }
     const body = req.body || {};
-    const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+    const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
     const outcome = escalateServerSupportTicket({
       ticketRef: String(req.params.ticketRef || ""),
       requesterUid: decoded.uid,
@@ -23678,7 +23726,7 @@ ${userMsg}
       return;
     }
     const body = req.body || {};
-    const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+    const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
     const outcome = replyServerSupportTicket({
       ticketRef: String(req.params.ticketRef || ""),
       senderUid: decoded.uid,
@@ -24075,7 +24123,7 @@ ${summaryContext || "None"}`,
     const existingTx = getTransactionForFulfilmentCheck(txRef);
     if (existingTx && existingTx.userId && existingTx.userId !== "guest") {
       const decoded = await resolveOptionalUser(req);
-      if (!decoded || decoded.uid !== existingTx.userId && !isElevatedSuperAdminRequest(req, decoded)) {
+      if (!decoded || decoded.uid !== existingTx.userId && !await isElevatedSuperAdminRequest(req, decoded)) {
         res.status(403).json({ error: "Forbidden: Only the transaction owner can complete this sandbox payment." });
         return;
       }
@@ -24106,7 +24154,7 @@ ${summaryContext || "None"}`,
     const existingTx = getTransactionForFulfilmentCheck(txRef);
     if (existingTx && existingTx.userId && existingTx.userId !== "guest") {
       const decoded = await resolveOptionalUser(req);
-      if (!decoded || decoded.uid !== existingTx.userId && !isElevatedSuperAdminRequest(req, decoded)) {
+      if (!decoded || decoded.uid !== existingTx.userId && !await isElevatedSuperAdminRequest(req, decoded)) {
         res.status(403).json({ verified: false, error: "Forbidden: You cannot verify another customer's transaction." });
         return;
       }
@@ -24185,7 +24233,7 @@ ${summaryContext || "None"}`,
     }
     const decoded = await resolveOptionalUser(req);
     if (tx.userId && tx.userId !== "guest") {
-      if (!decoded || decoded.uid !== tx.userId && !isElevatedSuperAdminRequest(req, decoded)) {
+      if (!decoded || decoded.uid !== tx.userId && !await isElevatedSuperAdminRequest(req, decoded)) {
         res.status(403).json({ ok: false, error: "Forbidden: Only the order owner or Super Admin can update sync status." });
         return;
       }
@@ -24319,7 +24367,7 @@ ${summaryContext || "None"}`,
       return;
     }
     const orderRef = String(req.params.orderRef || "").trim();
-    const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+    const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
     const central = getCentralOrderTracking(orderRef);
     const tx = getTransactionForFulfilmentCheck(orderRef);
     if (central) {
@@ -24328,9 +24376,14 @@ ${summaryContext || "None"}`,
         res.status(403).json({ error: "Forbidden: You can only view tracking for your own orders." });
         return;
       }
+      const trackingPayload = isSuperAdmin ? central : {
+        ...central,
+        supplierId: void 0,
+        items: Array.isArray(central.items) ? central.items.map(({ supplierId: _s, supplierProductId: _sp, ...item }) => item) : []
+      };
       res.json({
         ok: true,
-        tracking: central,
+        tracking: trackingPayload,
         eligibility: getOrderEligibilityFlags(central.trackingStage),
         requests: listOrderRequests(central.orderRef)
       });
@@ -24397,7 +24450,7 @@ ${summaryContext || "None"}`,
     }
     const decoded = await resolveOptionalUser(req);
     const bodyEmail = String((req.body || {}).email || "").trim().toLowerCase();
-    const isSuperAdmin = decoded ? isElevatedSuperAdminRequest(req, decoded) : false;
+    const isSuperAdmin = decoded ? await isElevatedSuperAdminRequest(req, decoded) : false;
     const ownsAuthed = decoded ? central.userId === decoded.uid || Boolean(decoded.email_verified) && Boolean(decoded.email) && central.customerEmail.toLowerCase() === decoded.email.toLowerCase() : false;
     const verifiedGuest = Boolean(bodyEmail) && verifyGuestOrderTracking({ orderRef, email: bodyEmail }).ok;
     if (!isSuperAdmin && !ownsAuthed && !verifiedGuest) {
@@ -24425,7 +24478,7 @@ ${summaryContext || "None"}`,
       res.json({ ok: true, requests: [] });
       return;
     }
-    const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+    const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
     const ownsOrder = central.userId === decoded.uid || Boolean(decoded.email_verified) && Boolean(decoded.email) && central.customerEmail.toLowerCase() === decoded.email.toLowerCase();
     if (!isSuperAdmin && !ownsOrder) {
       res.status(403).json({ error: "Forbidden: You can only view requests for your own orders." });
@@ -24479,7 +24532,7 @@ ${summaryContext || "None"}`,
     const body = req.body || {};
     const decoded = await resolveOptionalUser(req);
     const bodyEmail = String(body.email || "").trim().toLowerCase();
-    const isSuperAdmin = decoded ? isElevatedSuperAdminRequest(req, decoded) : false;
+    const isSuperAdmin = decoded ? await isElevatedSuperAdminRequest(req, decoded) : false;
     const ownsAuthed = decoded ? central.userId === decoded.uid || Boolean(decoded.email_verified) && Boolean(decoded.email) && central.customerEmail.toLowerCase() === decoded.email.toLowerCase() : false;
     const verifiedGuest = Boolean(bodyEmail) && verifyGuestOrderTracking({ orderRef, email: bodyEmail }).ok;
     if (!isSuperAdmin && !ownsAuthed && !verifiedGuest) {
@@ -24696,18 +24749,20 @@ ${summaryContext || "None"}`,
     }
     res.status(outcome.statusCode).json(outcome);
   });
-  app2.post("/api/admin/suppliers/orders/:orderRef/tracking", requireVerifiedAdmin, (req, res) => {
+  app2.post("/api/admin/suppliers/orders/:orderRef/tracking", requireVerifiedAdmin, async (req, res) => {
     const body = req.body || {};
     if (!body.trackingStage) {
       res.status(400).json({ error: "trackingStage is required." });
       return;
     }
     if (["delivered", "cancelled", "refunded"].includes(body.trackingStage)) {
-      if (!req.adminSession || !isSessionStepUpFresh(req.adminSession)) {
+      const fresh = Boolean(req.adminSession && isSessionStepUpFresh(req.adminSession)) || Boolean(req.decodedToken && isFreshGoogleAuth(req.decodedToken));
+      if (!fresh) {
         res.status(403).json({
           code: "STEP_UP_REQUIRED",
-          mfaEnrolled: hasStrongMfaEnrolled(),
-          error: `Manually setting an order to "${body.trackingStage}" requires fresh Super Admin reauthentication.`
+          authMode: "google_only",
+          mfaEnrolled: false,
+          error: `Manually setting an order to "${body.trackingStage}" requires fresh Google re-authentication within the last 10 minutes.`
         });
         return;
       }
@@ -25042,7 +25097,7 @@ ${summaryContext || "None"}`,
       return;
     }
     const body = req.body || {};
-    const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+    const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
     const outcome = createCustomerSignedDownloadLink({
       deliveryId: String(req.params.deliveryId || ""),
       requesterUid: decoded.uid,
@@ -25072,9 +25127,9 @@ ${summaryContext || "None"}`,
     res.setHeader("Content-Disposition", `attachment; filename="${safeDownloadName}"`);
     res.setHeader("Cache-Control", "no-store, private, max-age=0");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    if (outcome.filePath && fs25.existsSync(outcome.filePath)) {
+    if (outcome.filePath && fs24.existsSync(outcome.filePath)) {
       res.setHeader("Content-Length", String(outcome.fileSizeBytes));
-      fs25.createReadStream(outcome.filePath).pipe(res);
+      fs24.createReadStream(outcome.filePath).pipe(res);
       return;
     }
     const storageBuffer = await fetchPrivateDigitalStorageBuffer(outcome.storagePath);
@@ -25181,7 +25236,11 @@ ${summaryContext || "None"}`,
     res.json({ ok: true, ...outcome });
   });
   app2.get("/api/catalog/subscriptions", (_req, res) => {
-    res.json(getPublicSubscriptionCatalog());
+    try {
+      res.json(getPublicSubscriptionCatalog());
+    } catch {
+      res.status(500).json({ error: "Subscription catalog is temporarily unavailable." });
+    }
   });
   app2.get("/api/subscriptions/my-subscriptions", async (req, res) => {
     const decoded = await resolveOptionalUser(req);
@@ -25206,7 +25265,7 @@ ${summaryContext || "None"}`,
         return;
       }
       const body = req.body || {};
-      const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+      const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
       const outcome = updateCustomerRenewalAgreement({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
@@ -25219,7 +25278,7 @@ ${summaryContext || "None"}`,
         res.status(outcome.statusCode).json({ error: outcome.error });
         return;
       }
-      res.json(outcome);
+      res.json({ ok: true, subscription: toCustomerSubscriptionView(outcome.subscription) });
     }
   );
   app2.post(
@@ -25239,7 +25298,7 @@ ${summaryContext || "None"}`,
       if (body.verifyBeforeRenew) {
         await verifyPaymentTransaction({ txRef: renewalTxRef });
       }
-      const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+      const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
       const outcome = await renewCustomerSubscription({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
@@ -25251,7 +25310,7 @@ ${summaryContext || "None"}`,
         res.status(outcome.statusCode).json({ error: outcome.error });
         return;
       }
-      res.json(outcome);
+      res.json({ ok: true, subscription: toCustomerSubscriptionView(outcome.subscription) });
     }
   );
   app2.post(
@@ -25262,7 +25321,7 @@ ${summaryContext || "None"}`,
         res.status(401).json({ error: "Authentication required to check subscription status." });
         return;
       }
-      const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+      const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
       const outcome = await refreshSubscriptionActivationStatus({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
@@ -25273,7 +25332,12 @@ ${summaryContext || "None"}`,
         res.status(outcome.statusCode).json({ error: outcome.error });
         return;
       }
-      res.json(outcome);
+      res.json({
+        ok: true,
+        subscription: toCustomerSubscriptionView(outcome.subscription),
+        checkedLiveSupplier: outcome.checkedLiveSupplier,
+        message: outcome.message
+      });
     }
   );
   app2.post(
@@ -25285,7 +25349,7 @@ ${summaryContext || "None"}`,
         return;
       }
       const body = req.body || {};
-      const isSuperAdmin = isElevatedSuperAdminRequest(req, decoded);
+      const isSuperAdmin = await isElevatedSuperAdminRequest(req, decoded);
       const outcome = await cancelCustomerSubscription({
         subscriptionId: String(req.params.subId || ""),
         requesterUid: decoded.uid,
@@ -25297,7 +25361,7 @@ ${summaryContext || "None"}`,
         res.status(outcome.statusCode).json({ error: outcome.error });
         return;
       }
-      res.json(outcome);
+      res.json({ ok: true, subscription: toCustomerSubscriptionView(outcome.subscription) });
     }
   );
   app2.post("/api/subscriptions/webhook/:supplierId", async (req, res) => {
@@ -25999,410 +26063,191 @@ ${JSON.stringify(telemetry, null, 2)}`,
   app2.get(
     "/api/admin/auth/status",
     requireAdminIdentityOnly,
-    (req, res) => {
-      res.json(getAdminSecurityStatusSnapshot(req, req.decodedToken, SUPER_ADMIN_EMAIL));
+    async (req, res) => {
+      try {
+        res.json(await getAdminSecurityStatusSnapshot(req, req.decodedToken, SUPER_ADMIN_EMAIL));
+      } catch (err) {
+        handleAdminAuthError(res, err, "GET /api/admin/auth/status");
+      }
     }
   );
   app2.post(
-    "/api/admin/auth/pin/setup",
+    "/api/admin/auth/google/session",
     requireAdminIdentityOnly,
-    (req, res) => {
-      const body = req.body || {};
-      const outcome = setupInitialAdminPin({
-        pin: String(body.pin || ""),
-        confirmPin: String(body.confirmPin || ""),
-        decoded: req.decodedToken,
-        req
-      });
-      if (!outcome.ok) {
-        res.status(outcome.statusCode).json(outcome);
-        return;
-      }
-      const session = createAdminSession({
-        req,
-        res,
-        decoded: req.decodedToken,
-        authMethod: "google_pin",
-        trustDevice: Boolean(body.trustDevice),
-        deviceLabel: typeof body.deviceLabel === "string" ? body.deviceLabel : void 0
-      });
-      res.status(201).json({
-        ok: true,
-        sessionVerified: true,
-        sessionId: session.id,
-        csrfToken: session.csrfToken,
-        status: getAdminSecurityStatusSnapshot(req, req.decodedToken, SUPER_ADMIN_EMAIL)
-      });
-    }
-  );
-  app2.post(
-    "/api/admin/auth/pin/verify",
-    requireAdminIdentityOnly,
-    (req, res) => {
-      const body = req.body || {};
-      const pinOutcome = verifyAdminPinAttempt({
-        pin: String(body.pin || ""),
-        decoded: req.decodedToken,
-        req
-      });
-      if (!pinOutcome.ok) {
-        res.status(pinOutcome.statusCode).json(pinOutcome);
-        return;
-      }
-      const trustedDevice = findValidTrustedDevice(req);
-      const mfaEnrolled = hasStrongMfaEnrolled();
-      let authMethod = "google_pin";
-      let markMfaVerified = false;
-      if (mfaEnrolled && !trustedDevice) {
-        if (body.passkeyChallengeId && body.passkeyAssertion) {
-          const pkRes = verifyPasskeyAssertion({
-            challengeId: body.passkeyChallengeId,
-            purpose: "auth",
-            credentialId: body.passkeyAssertion.credentialId,
-            clientDataJSON: body.passkeyAssertion.clientDataJSON,
-            authenticatorData: body.passkeyAssertion.authenticatorData,
-            signature: body.passkeyAssertion.signature,
-            decoded: req.decodedToken,
-            req
-          });
-          if (!pkRes.ok) {
-            res.status(pkRes.statusCode).json({ ...pkRes, code: "MFA_INVALID" });
-            return;
-          }
-          authMethod = "google_pin_passkey";
-          markMfaVerified = true;
-        } else if (body.secondFactorCode) {
-          const mfaRes = verifySecondFactorCode({
-            code: body.secondFactorCode,
-            actorEmail: req.decodedToken.email || SUPER_ADMIN_EMAIL,
-            req
-          });
-          if (!mfaRes.ok) {
-            res.status(401).json({ ok: false, code: "MFA_INVALID", error: mfaRes.error });
-            return;
-          }
-          authMethod = mfaRes.method === "recovery" ? "google_pin_recovery" : "google_pin_totp";
-          markMfaVerified = true;
-        } else {
-          res.status(403).json({
+    async (req, res) => {
+      try {
+        const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
+        const rl = await checkAdminAuthRateLimitAsync(`google_session:${req.decodedToken.uid}:${ip}`, 20, 6e4);
+        if (!rl.allowed) {
+          res.setHeader("Retry-After", String(rl.retryAfterSeconds));
+          res.status(429).json({
             ok: false,
-            code: "MFA_REQUIRED",
-            totpEnabled: isTotpEnabled(),
-            message: "New or unrecognised device detected. Verify with Authenticator App code, recovery code, or Passkey."
+            code: "RATE_LIMITED",
+            error: `Too many sign-in attempts. Please wait ${rl.retryAfterSeconds} second(s).`
           });
           return;
         }
-      } else if (trustedDevice) {
-        authMethod = "google_pin_trusted_device";
-      }
-      const session = createAdminSession({
-        req,
-        res,
-        decoded: req.decodedToken,
-        authMethod,
-        trustDevice: Boolean(body.trustDevice),
-        deviceLabel: typeof body.deviceLabel === "string" ? body.deviceLabel : void 0,
-        markMfaVerified,
-        existingDeviceId: trustedDevice?.id
-      });
-      res.json({
-        ok: true,
-        sessionVerified: true,
-        sessionId: session.id,
-        csrfToken: session.csrfToken,
-        status: getAdminSecurityStatusSnapshot(req, req.decodedToken, SUPER_ADMIN_EMAIL)
-      });
-    }
-  );
-  app2.post(
-    "/api/admin/auth/pin/reset",
-    requireAdminIdentityOnly,
-    (req, res) => {
-      const body = req.body || {};
-      if (!isFreshGoogleAuth(req.decodedToken)) {
-        res.status(403).json({
-          ok: false,
-          code: "REAUTH_REQUIRED",
-          error: "PIN reset requires fresh Google sign-in completed within the last 5 minutes."
-        });
-        return;
-      }
-      let strongFactorVerified = false;
-      if (hasStrongMfaEnrolled()) {
-        if (body.passkeyChallengeId && body.passkeyAssertion) {
-          const pkRes = verifyPasskeyAssertion({
-            challengeId: body.passkeyChallengeId,
-            purpose: "auth",
-            credentialId: body.passkeyAssertion.credentialId,
-            clientDataJSON: body.passkeyAssertion.clientDataJSON,
-            authenticatorData: body.passkeyAssertion.authenticatorData,
-            signature: body.passkeyAssertion.signature,
-            decoded: req.decodedToken,
-            req
-          });
-          if (!pkRes.ok) {
-            res.status(pkRes.statusCode).json(pkRes);
-            return;
+        const existing = await getActiveAdminSession(req, req.decodedToken.uid, true);
+        if (existing) {
+          if (isFreshGoogleAuth(req.decodedToken) && !isSessionStepUpFresh(existing)) {
+            await markSessionStepUp(
+              existing,
+              req.decodedToken.email || SUPER_ADMIN_EMAIL,
+              req,
+              "google"
+            );
           }
-          strongFactorVerified = true;
-        } else if (body.secondFactorCode) {
-          const mfaRes = verifySecondFactorCode({
-            code: body.secondFactorCode,
-            actorEmail: req.decodedToken.email || SUPER_ADMIN_EMAIL,
-            req
+          res.json({
+            ok: true,
+            authMode: "google_only",
+            sessionVerified: true,
+            sessionId: existing.id,
+            csrfToken: existing.csrfToken,
+            status: await getAdminSecurityStatusSnapshot(req, req.decodedToken, SUPER_ADMIN_EMAIL)
           });
-          if (!mfaRes.ok) {
-            res.status(401).json({ ok: false, code: "MFA_INVALID", error: mfaRes.error });
-            return;
-          }
-          strongFactorVerified = true;
+          return;
         }
+        const session = await createAdminSession({
+          req,
+          res,
+          decoded: req.decodedToken,
+          authMethod: "google_only"
+        });
+        res.status(201).json({
+          ok: true,
+          authMode: "google_only",
+          sessionVerified: true,
+          sessionId: session.id,
+          csrfToken: session.csrfToken,
+          status: await getAdminSecurityStatusSnapshot(req, req.decodedToken, SUPER_ADMIN_EMAIL)
+        });
+      } catch (err) {
+        handleAdminAuthError(res, err, "POST /api/admin/auth/google/session");
       }
-      const outcome = resetAdminPin({
-        newPin: String(body.newPin || ""),
-        confirmPin: String(body.confirmPin || ""),
-        decoded: req.decodedToken,
-        req,
-        strongFactorVerified
-      });
-      if (!outcome.ok) {
-        res.status(outcome.statusCode).json(outcome);
-        return;
-      }
-      const session = createAdminSession({
-        req,
-        res,
-        decoded: req.decodedToken,
-        authMethod: strongFactorVerified ? "google_pin_totp" : "google_pin",
-        markMfaVerified: strongFactorVerified
-      });
-      res.json({
-        ok: true,
-        sessionVerified: true,
-        csrfToken: session.csrfToken,
-        status: getAdminSecurityStatusSnapshot(req, req.decodedToken, SUPER_ADMIN_EMAIL)
-      });
     }
   );
   app2.post(
     "/api/admin/auth/step-up",
     requireVerifiedAdmin,
-    (req, res) => {
-      const body = req.body || {};
-      const actorEmail = req.decodedToken.email || SUPER_ADMIN_EMAIL;
-      if (hasStrongMfaEnrolled()) {
-        if (body.passkeyChallengeId && body.passkeyAssertion) {
-          const pkRes = verifyPasskeyAssertion({
-            challengeId: body.passkeyChallengeId,
-            purpose: "step_up",
-            credentialId: body.passkeyAssertion.credentialId,
-            clientDataJSON: body.passkeyAssertion.clientDataJSON,
-            authenticatorData: body.passkeyAssertion.authenticatorData,
-            signature: body.passkeyAssertion.signature,
-            decoded: req.decodedToken,
-            req
+    async (req, res) => {
+      try {
+        const actorEmail = req.decodedToken.email || SUPER_ADMIN_EMAIL;
+        if (!isFreshGoogleAuth(req.decodedToken)) {
+          await recordSecurityAuditAsync({
+            eventType: "step_up_failed",
+            severity: "warning",
+            actorEmail,
+            req,
+            detail: "Step-up rejected because Google authentication was not refreshed within 10 minutes."
+          }).catch(() => {
           });
-          if (!pkRes.ok) {
-            recordSecurityAudit({
-              eventType: "step_up_failed",
-              severity: "high",
-              actorEmail,
-              req,
-              detail: "Step-up passkey verification failed."
-            });
-            res.status(pkRes.statusCode).json(pkRes);
-            return;
-          }
-          markSessionStepUp(req.adminSession, actorEmail, req, "passkey");
-          res.json({ ok: true, stepUpFresh: true });
+          res.status(403).json({
+            ok: false,
+            code: "GOOGLE_REAUTH_REQUIRED",
+            reauthRequired: "google",
+            error: "Please confirm your identity by signing in with your authorised Google account again."
+          });
           return;
         }
-        if (body.secondFactorCode) {
-          const mfaRes = verifySecondFactorCode({ code: body.secondFactorCode, actorEmail, req });
-          if (!mfaRes.ok) {
-            recordSecurityAudit({
-              eventType: "step_up_failed",
-              severity: "high",
-              actorEmail,
-              req,
-              detail: "Step-up authenticator code verification failed."
-            });
-            res.status(401).json({ ok: false, error: mfaRes.error });
-            return;
-          }
-          markSessionStepUp(req.adminSession, actorEmail, req, mfaRes.method || "totp");
-          res.json({ ok: true, stepUpFresh: true });
-          return;
-        }
-        res.status(403).json({
-          ok: false,
-          code: "MFA_REQUIRED",
-          error: "Verify with your Authenticator App code, recovery code, or Passkey to authorize this sensitive action."
-        });
-        return;
+        await markSessionStepUp(req.adminSession, actorEmail, req, "google");
+        res.json({ ok: true, stepUpFresh: true, authMode: "google_only" });
+      } catch (err) {
+        handleAdminAuthError(res, err, "POST /api/admin/auth/step-up");
       }
-      if (!body.pin) {
-        res.status(400).json({ ok: false, error: "Enter your 4-digit Super Admin PIN to confirm." });
-        return;
-      }
-      const pinRes = verifyAdminPinAttempt({ pin: body.pin, decoded: req.decodedToken, req });
-      if (!pinRes.ok) {
-        recordSecurityAudit({
-          eventType: "step_up_failed",
-          severity: "high",
-          actorEmail,
-          req,
-          detail: "Step-up PIN verification failed."
-        });
-        res.status(pinRes.statusCode).json(pinRes);
-        return;
-      }
-      markSessionStepUp(req.adminSession, actorEmail, req, "pin");
-      res.json({ ok: true, stepUpFresh: true });
-    }
-  );
-  app2.post(
-    "/api/admin/auth/totp/setup",
-    requireStepUpAdmin,
-    (req, res) => {
-      const setup = startTotpEnrollment(req.decodedToken.email || SUPER_ADMIN_EMAIL);
-      res.json({ ok: true, ...setup });
-    }
-  );
-  app2.post(
-    "/api/admin/auth/totp/confirm",
-    requireStepUpAdmin,
-    (req, res) => {
-      const body = req.body || {};
-      const outcome = confirmTotpEnrollment({
-        code: String(body.code || ""),
-        actorEmail: req.decodedToken.email || SUPER_ADMIN_EMAIL,
-        req
-      });
-      res.status(outcome.statusCode).json(outcome);
-    }
-  );
-  app2.post(
-    "/api/admin/auth/totp/disable",
-    requireStepUpAdmin,
-    (req, res) => {
-      disableTotp(req.decodedToken.email || SUPER_ADMIN_EMAIL, req);
-      res.json({ ok: true });
-    }
-  );
-  app2.post(
-    "/api/admin/auth/passkey/register-options",
-    requireStepUpAdmin,
-    (req, res) => {
-      const ch = createPasskeyChallenge({
-        uid: req.decodedToken.uid,
-        email: req.decodedToken.email || SUPER_ADMIN_EMAIL,
-        purpose: "register",
-        req
-      });
-      res.json({ ok: true, ...ch });
-    }
-  );
-  app2.post(
-    "/api/admin/auth/passkey/register-verify",
-    requireStepUpAdmin,
-    (req, res) => {
-      const body = req.body || {};
-      if (!body.challengeId || !body.credentialId || !body.clientDataJSON || !body.spkiPublicKeyBase64Url) {
-        res.status(400).json({ ok: false, error: "Incomplete passkey registration payload." });
-        return;
-      }
-      const outcome = registerPasskeyCredential({
-        challengeId: body.challengeId,
-        credentialId: body.credentialId,
-        label: body.label || "Passkey",
-        clientDataJSON: body.clientDataJSON,
-        spkiPublicKeyBase64Url: body.spkiPublicKeyBase64Url,
-        algorithm: Number(body.algorithm || -7),
-        transports: body.transports,
-        decoded: req.decodedToken,
-        req
-      });
-      res.status(outcome.statusCode).json(outcome);
-    }
-  );
-  app2.post(
-    "/api/admin/auth/passkey/auth-options",
-    requireAdminIdentityOnly,
-    (req, res) => {
-      const purpose = req.body?.purpose === "step_up" ? "step_up" : "auth";
-      const ch = createPasskeyChallenge({
-        uid: req.decodedToken.uid,
-        email: req.decodedToken.email || SUPER_ADMIN_EMAIL,
-        purpose,
-        req
-      });
-      res.json({ ok: true, ...ch });
-    }
-  );
-  app2.post(
-    "/api/admin/auth/passkey/remove",
-    requireStepUpAdmin,
-    (req, res) => {
-      const id = String(req.body?.passkeyId || "");
-      const ok = removePasskey(id, req.decodedToken.email || SUPER_ADMIN_EMAIL, req);
-      res.status(ok ? 200 : 404).json({ ok, error: ok ? void 0 : "Passkey not found." });
     }
   );
   app2.get(
     "/api/admin/auth/devices",
     requireVerifiedAdmin,
-    (req, res) => {
-      res.json({
-        ...getDevicesAndSessionsSnapshot(req.adminSession?.id),
-        auditEvents: getAdminSecurityAuditEvents(60)
-      });
+    async (req, res) => {
+      try {
+        const [snapshot, auditEvents] = await Promise.all([
+          getDevicesAndSessionsSnapshot(req.adminSession?.id),
+          getAdminSecurityAuditEventsAsync(60)
+        ]);
+        res.json({
+          activeSessions: snapshot.activeSessions,
+          trustedDevices: [],
+          passkeys: [],
+          auditEvents
+        });
+      } catch (err) {
+        handleAdminAuthError(res, err, "GET /api/admin/auth/devices");
+      }
+    }
+  );
+  app2.post(
+    "/api/admin/auth/sessions/:sessionId/revoke",
+    requireStepUpAdmin,
+    async (req, res) => {
+      try {
+        const ok = await revokeAdminSessionById(
+          String(req.params.sessionId || ""),
+          req.decodedToken.email || SUPER_ADMIN_EMAIL,
+          req
+        );
+        res.status(ok ? 200 : 404).json({ ok, error: ok ? void 0 : "Session not found or already revoked." });
+      } catch (err) {
+        handleAdminAuthError(res, err, "POST /api/admin/auth/sessions/:sessionId/revoke");
+      }
     }
   );
   app2.post(
     "/api/admin/auth/devices/:deviceId/revoke",
     requireStepUpAdmin,
-    (req, res) => {
-      const ok = revokeTrustedDeviceById(
-        String(req.params.deviceId || ""),
-        req.decodedToken.email || SUPER_ADMIN_EMAIL,
-        req
-      );
-      res.status(ok ? 200 : 404).json({ ok, error: ok ? void 0 : "Device not found or already revoked." });
+    async (req, res) => {
+      try {
+        const ok = await revokeTrustedDeviceById(
+          String(req.params.deviceId || ""),
+          req.decodedToken.email || SUPER_ADMIN_EMAIL,
+          req
+        );
+        res.status(ok ? 200 : 404).json({ ok, error: ok ? void 0 : "Device not found or already revoked." });
+      } catch (err) {
+        handleAdminAuthError(res, err, "POST /api/admin/auth/devices/:deviceId/revoke");
+      }
     }
   );
   app2.post(
     "/api/admin/auth/logout",
-    (req, res) => {
-      revokeCurrentAdminSession(req, res, "super-admin");
-      res.json({ ok: true });
+    async (req, res) => {
+      try {
+        await revokeCurrentAdminSession(req, res, "super-admin");
+        res.json({ ok: true });
+      } catch (err) {
+        handleAdminAuthError(res, err, "POST /api/admin/auth/logout");
+      }
     }
   );
   app2.post(
     "/api/admin/auth/logout-all",
     requireStepUpAdmin,
     async (req, res) => {
-      const revokedCount = revokeAllAdminSessions(
-        "Super Admin requested Sign Out All Devices",
-        req.decodedToken.email || SUPER_ADMIN_EMAIL,
-        req,
-        res
-      );
-      let firebaseTokensRevoked = false;
       try {
-        const adminAuth = getAdminAuth();
-        if (adminAuth && req.decodedToken?.uid) {
-          await adminAuth.revokeRefreshTokens(req.decodedToken.uid);
-          firebaseTokensRevoked = true;
+        const revokedCount = await revokeAllAdminSessions(
+          "Super Admin requested Sign Out All Devices",
+          req.decodedToken.email || SUPER_ADMIN_EMAIL,
+          req,
+          res
+        );
+        let firebaseTokensRevoked = false;
+        try {
+          const adminAuth = getAdminAuth();
+          if (adminAuth && req.decodedToken?.uid) {
+            await adminAuth.revokeRefreshTokens(req.decodedToken.uid);
+            firebaseTokensRevoked = true;
+          }
+        } catch {
         }
-      } catch {
+        res.json({
+          ok: true,
+          revokedCount,
+          firebaseTokensRevoked,
+          note: firebaseTokensRevoked ? "All server admin sessions, trusted devices, and Firebase refresh tokens were revoked." : "All server admin sessions and trusted devices were revoked. (Firebase refresh token revocation requires IAM on a user-owned GCP project.)"
+        });
+      } catch (err) {
+        handleAdminAuthError(res, err, "POST /api/admin/auth/logout-all");
       }
-      res.json({
-        ok: true,
-        revokedCount,
-        firebaseTokensRevoked,
-        note: firebaseTokensRevoked ? "All server admin sessions, trusted devices, and Firebase refresh tokens were revoked." : "All server admin sessions and trusted devices were revoked. (Firebase refresh token revocation requires IAM on a user-owned GCP project.)"
-      });
     }
   );
   app2.post(
@@ -26438,20 +26283,27 @@ ${JSON.stringify(telemetry, null, 2)}`,
   app2.get(
     "/api/admin/verify-session",
     requireAdminIdentityOnly,
-    (req, res) => {
-      const snapshot = getAdminSecurityStatusSnapshot(req, req.decodedToken, SUPER_ADMIN_EMAIL);
-      res.json({
-        verified: true,
-        role: "super_admin",
-        email: req.decodedToken?.email || null,
-        sessionVerified: snapshot.sessionVerified,
-        pinConfigured: snapshot.pinConfigured,
-        mfaEnrolled: snapshot.mfaEnrolled,
-        mfaRequiredForThisLogin: snapshot.mfaRequiredForThisLogin,
-        trustedDeviceActive: snapshot.trustedDeviceActive,
-        stepUpFresh: snapshot.stepUpFresh,
-        csrfToken: snapshot.sessionVerified ? snapshot.csrfToken : null
-      });
+    async (req, res) => {
+      try {
+        const snapshot = await getAdminSecurityStatusSnapshot(req, req.decodedToken, SUPER_ADMIN_EMAIL);
+        res.json({
+          verified: true,
+          authMode: "google_only",
+          role: "super_admin",
+          email: req.decodedToken?.email || null,
+          sessionVerified: snapshot.sessionVerified,
+          pinRequired: false,
+          pinConfigured: false,
+          mfaEnrolled: false,
+          mfaRequiredForThisLogin: false,
+          trustedDeviceActive: false,
+          stepUpFresh: snapshot.stepUpFresh,
+          googleReauthFresh: snapshot.googleReauthFresh,
+          csrfToken: snapshot.sessionVerified ? snapshot.csrfToken : null
+        });
+      } catch (err) {
+        handleAdminAuthError(res, err, "GET /api/admin/verify-session");
+      }
     }
   );
   app2.get(
@@ -28904,11 +28756,11 @@ async function startServer() {
       }
     });
   } else {
-    const distPath = path25.resolve(__dirname2, "dist");
-    if (fs25.existsSync(distPath)) {
+    const distPath = path24.resolve(__dirname2, "dist");
+    if (fs24.existsSync(distPath)) {
       serverApp.use(express.static(distPath));
       serverApp.get("*", (_req, res) => {
-        res.sendFile(path25.join(distPath, "index.html"));
+        res.sendFile(path24.join(distPath, "index.html"));
       });
     }
   }
@@ -28936,7 +28788,7 @@ async function startServer() {
 var isServerlessRuntime = Boolean(
   process.env.VERCEL || process.env.VERCEL_ENV || process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
 );
-var isDirectEntrypoint = !isServerlessRuntime && Boolean(process.argv[1]) && path25.resolve(process.argv[1]) === path25.resolve(__filename2);
+var isDirectEntrypoint = !isServerlessRuntime && Boolean(process.argv[1]) && path24.resolve(process.argv[1]) === path24.resolve(__filename2);
 if (isDirectEntrypoint) {
   startServer().catch((err) => {
     console.error("Fatal error starting OGS Market server:", err);
