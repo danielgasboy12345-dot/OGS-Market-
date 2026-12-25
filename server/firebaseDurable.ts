@@ -522,6 +522,7 @@ export const STORE_PERSISTENCE_STRATEGIES: Record<
   experience_store: { mode: "optimistic_version" },
   beta_launch_store: { mode: "optimistic_version" },
   launch_readiness_store: { mode: "optimistic_version" },
+  ship24_tracking_cache: { mode: "optimistic_version" },
 };
 
 const knownStoreVersions = new Map<string, number>();

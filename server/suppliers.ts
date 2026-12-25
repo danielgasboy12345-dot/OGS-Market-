@@ -24,6 +24,14 @@ import {
 } from "./payments.ts";
 import { sendPhysicalOrderLifecycleEmail } from "./email.ts";
 import type { PhysicalOrderNotificationEvent } from "./email.ts";
+import {
+  getCjDropshippingIntegrationStatus,
+  getFedExIntegrationStatus,
+  getShip24IntegrationStatus,
+  sanitizeExternalTrackingUrl,
+  trackParcelWithCjDropshipping,
+  trackParcelWithShip24,
+} from "./shippingTracking.ts";
 
 export type SupplierAdapterType = "sandbox_mock" | "rest_json";
 export type SupplierConnectionStatus = "untested" | "connected_sandbox" | "connected_live" | "error";
@@ -1190,51 +1198,9 @@ async function adapterQuoteShipping(
   }
 
   if (supplier.adapterType === "sandbox_mock") {
-    if (supplier.sandboxScenario === "shipping_unavailable" || supplier.sandboxScenario === "api_error_always") {
-      return {
-        available: false,
-        reason: `Shipping quotation unavailable from ${supplier.name} (simulated offline / unquoted carrier route for ${MARKET_LABELS[marketCode]}).`,
-      };
-    }
-    const baseByMarket: Record<SupportedMarketCode, { std: number; exp: number; etaStd: string; etaExp: string; carrier: string }> = {
-      NG: { std: 14, exp: 31, etaStd: "5–8 business days (Lagos/Abuja customs cleared)", etaExp: "2–4 business days (DHL Express NG)", carrier: "DHL / Skynet Nigeria" },
-      UK: { std: 10, exp: 24, etaStd: "4–6 business days (Royal Mail / DPD Tracked)", etaExp: "2–3 business days (DHL Air UK)", carrier: "DPD / DHL UK" },
-      US: { std: 9, exp: 22, etaStd: "4–6 business days (USPS / UPS Ground)", etaExp: "2–3 business days (FedEx Priority)", carrier: "FedEx / UPS" },
-    };
-    const cfg = baseByMarket[marketCode];
-    const estimatedWeightKg = Number((totalUnits * 0.65).toFixed(2));
-    const weightSurcharge = Number((Math.max(0, totalUnits - 1) * 3.5).toFixed(2));
     return {
-      available: true,
-      methods: [
-        {
-          id: "standard",
-          label: "Standard Tracked International",
-          carrier: cfg.carrier,
-          feeUsd: Number((cfg.std + weightSurcharge).toFixed(2)),
-          estimatedDeliveryWindow: cfg.etaStd,
-          originHub: supplier.regionOrigin,
-          serviceSpeed: "standard",
-          estimatedWeightKg,
-          weightSurchargeUsd: weightSurcharge,
-          quoteSource: "sandbox_configured_rate",
-          limitationNote: "Estimated from sandbox rate table (no live carrier API key connected).",
-        },
-        {
-          id: "express",
-          label: "Express Air Courier (Priority Customs)",
-          carrier: "DHL Express / FedEx Priority",
-          feeUsd: Number((cfg.exp + weightSurcharge).toFixed(2)),
-          estimatedDeliveryWindow: cfg.etaExp,
-          originHub: supplier.regionOrigin,
-          serviceSpeed: "express",
-          estimatedWeightKg,
-          weightSurchargeUsd: weightSurcharge,
-          quoteSource: "sandbox_configured_rate",
-          limitationNote: "Estimated from sandbox rate table (no live carrier API key connected).",
-        },
-      ],
-      restrictions: totalUnits > 10 ? ["Bulk parcel (>10 units) may split into multiple customs manifests."] : [],
+      available: false,
+      reason: `Shipping quotation unavailable for ${MARKET_LABELS[marketCode]} (${marketCode}). No verified carrier or supplier rate API is configured — estimated or placeholder fees are disabled.`,
     };
   }
 
@@ -1296,11 +1262,11 @@ async function adapterSubmitOrder(
 ): Promise<{
   ok: true;
   supplierOrderRef: string;
-  carrierCode: string;
-  carrierName: string;
-  trackingNumber: string;
+  carrierCode?: string;
+  carrierName?: string;
+  trackingNumber?: string;
   trackingUrl?: string;
-  estimatedDeliveryWindow: string;
+  estimatedDeliveryWindow?: string;
 } | {
   ok: false;
   error: string;
@@ -1325,18 +1291,14 @@ async function adapterSubmitOrder(
     }
 
     const shortHash = crypto.createHash("sha1").update(order.orderRef).digest("hex").slice(0, 6).toUpperCase();
-    const isExpress = order.shippingMethod.toLowerCase().includes("express");
-    const carrierCode = isExpress ? "dhl_express" : "skynet_local";
-    const carrierName = isExpress ? "DHL Express (Sandbox)" : "Skynet / Local Post (Sandbox)";
-    const trackingNumber = `${isExpress ? "DHL" : "SKY"}-${order.marketCode}-${shortHash}`;
     return {
       ok: true,
       supplierOrderRef: `SUP-SBX-${shortHash}`,
-      carrierCode,
-      carrierName,
-      trackingNumber,
-      trackingUrl: undefined, // Never fabricate live tracking links for sandbox shipments
-      estimatedDeliveryWindow: isExpress ? "2–4 business days (Sandbox ETA)" : "5–8 business days (Sandbox ETA)",
+      carrierCode: undefined,
+      carrierName: undefined,
+      trackingNumber: undefined,
+      trackingUrl: undefined,
+      estimatedDeliveryWindow: undefined,
     };
   }
 
@@ -2351,7 +2313,7 @@ export async function quotePhysicalShipping(params: {
         restrictions: [],
         supplierNames,
         reason: quote.reason,
-        containsSandboxEstimate,
+        containsSandboxEstimate: false,
       };
     }
 
@@ -2680,7 +2642,9 @@ export async function submitPhysicalOrderToSupplier(params: {
     timestamp: now,
     stage: "supplier_accepted",
     actor: sup.name,
-    detail: `Accepted by ${sup.name} (Supplier Ref: ${res.supplierOrderRef}, Tracking: ${res.trackingNumber}).`,
+    detail: res.trackingNumber
+      ? `Accepted by ${sup.name} (Supplier Ref: ${res.supplierOrderRef}, Tracking: ${res.trackingNumber}).`
+      : `Accepted by ${sup.name} (Supplier Ref: ${res.supplierOrderRef}). Awaiting supplier tracking information.`,
   });
 
   saveSupplierLedger();
@@ -2845,54 +2809,63 @@ export interface CarrierIntegrationStatus {
 }
 
 export function getCarrierIntegrationsStatus(): CarrierIntegrationStatus[] {
-  const dhlLive = Boolean((process.env.DHL_API_KEY || "").trim());
-  const fedexLive = Boolean((process.env.FEDEX_API_KEY || "").trim());
-  const upsLive = Boolean((process.env.UPS_API_KEY || "").trim());
+  const fedex = getFedExIntegrationStatus();
+  const ship24 = getShip24IntegrationStatus();
+  const cj = getCjDropshippingIntegrationStatus();
   return [
     {
-      id: "dhl_express",
-      name: "DHL Express",
+      id: "cjdropshipping",
+      name: "CJdropshipping API v2.0 (Primary Supplier Quotes & Tracking)",
       markets: ["NG", "UK", "US"],
-      integrationStatus: dhlLive ? "live_connected" : "awaiting_api_credentials",
-      trackingUrlSupported: true,
+      integrationStatus: cj.integrationStatus,
+      trackingUrlSupported: false,
       webhookSupported: true,
-      missingRequirement: dhlLive ? "Live DHL API key configured." : "Add DHL_API_KEY & DHL_WEBHOOK_SECRET in server secrets for live carrier API events.",
+      missingRequirement: cj.missingRequirement,
     },
     {
-      id: "fedex",
-      name: "FedEx International",
+      id: "ship24",
+      name: "Ship24 Universal Tracking (DHL / UPS / Other Parcels)",
       markets: ["NG", "UK", "US"],
-      integrationStatus: fedexLive ? "live_connected" : "awaiting_api_credentials",
+      integrationStatus: ship24.integrationStatus === "live_connected" ? "live_connected" : "awaiting_api_credentials",
+      trackingUrlSupported: false,
+      webhookSupported: true,
+      missingRequirement: ship24.missingRequirement,
+    },
+    {
+      id: "dhl_express",
+      name: "DHL Express (Tracked via Ship24)",
+      markets: ["NG", "UK", "US"],
+      integrationStatus: ship24.integrationStatus === "live_connected" ? "live_connected" : "awaiting_api_credentials",
       trackingUrlSupported: true,
       webhookSupported: true,
-      missingRequirement: fedexLive ? "Live FedEx API key configured." : "Add FEDEX_API_KEY & FEDEX_API_SECRET for real-time rates and scans.",
+      missingRequirement: "No direct DHL account or API key required. Tracked via Ship24 when a genuine tracking number is available.",
     },
     {
       id: "ups",
-      name: "UPS Worldwide",
+      name: "UPS Worldwide (Tracked via Ship24)",
       markets: ["UK", "US", "NG"],
-      integrationStatus: upsLive ? "live_connected" : "awaiting_api_credentials",
+      integrationStatus: ship24.integrationStatus === "live_connected" ? "live_connected" : "awaiting_api_credentials",
       trackingUrlSupported: true,
       webhookSupported: true,
-      missingRequirement: upsLive ? "Live UPS API key configured." : "Add UPS_API_KEY for live tracking & rates.",
+      missingRequirement: "No direct UPS account or API key required. Tracked via Ship24 when a genuine tracking number is available.",
+    },
+    {
+      id: "fedex",
+      name: "FedEx International (Optional REST OAuth 2.0)",
+      markets: ["NG", "UK", "US"],
+      integrationStatus: fedex.integrationStatus,
+      trackingUrlSupported: true,
+      webhookSupported: true,
+      missingRequirement: fedex.missingRequirement,
     },
     {
       id: "dpd_royal_mail",
       name: "DPD / Royal Mail (UK)",
       markets: ["UK"],
-      integrationStatus: "awaiting_api_credentials",
+      integrationStatus: ship24.integrationStatus === "live_connected" ? "live_connected" : "awaiting_api_credentials",
       trackingUrlSupported: true,
       webhookSupported: false,
-      missingRequirement: "Configure via external supplier REST tracking webhook or carrier API.",
-    },
-    {
-      id: "skynet_sandbox",
-      name: "Skynet / Local Post (Sandbox Adapter)",
-      markets: ["NG", "UK", "US"],
-      integrationStatus: "sandbox_adapter",
-      trackingUrlSupported: false,
-      webhookSupported: true,
-      missingRequirement: "Built-in deterministic sandbox adapter; does not connect to live courier hubs.",
+      missingRequirement: "Tracked via external supplier webhook or Ship24 when a genuine tracking number is available.",
     },
   ];
 }
@@ -3303,12 +3276,54 @@ export async function refreshOrderTracking(params: {
     }
   }
 
+  // Primary supplier tracking via CJdropshipping official trackInfo endpoint
+  if (order.trackingNumber && (process.env.CJ_DROPSHIPPING_API_KEY || "").trim()) {
+    const cj = await trackParcelWithCjDropshipping({
+      trackingNumber: order.trackingNumber,
+    });
+    if (cj.ok && (cj.events.length > 0 || cj.shipmentStatus)) {
+      order.carrierName = order.carrierName || cj.carrierName || undefined;
+      order.trackingUrl = sanitizeExternalTrackingUrl(order.trackingUrl);
+      order.lastTrackingSyncAt = new Date().toISOString();
+      saveSupplierLedger();
+      return {
+        ok: true,
+        source: "live_supplier_api",
+        message: cj.message,
+        record: order,
+      };
+    }
+  }
+
+  // Secondary universal fallback via Ship24 for DHL, UPS, and other parcels
+  if (order.trackingNumber && (process.env.SHIP24_API_KEY || "").trim()) {
+    const s24 = await trackParcelWithShip24({
+      trackingNumber: order.trackingNumber,
+      destinationCountry: order.marketCode,
+    });
+    if (s24.ok && s24.events.length > 0) {
+      const safeUrl = sanitizeExternalTrackingUrl(order.trackingUrl);
+      order.carrierName = order.carrierName || s24.courierCode || undefined;
+      order.trackingUrl = safeUrl;
+      order.lastTrackingSyncAt = new Date().toISOString();
+      saveSupplierLedger();
+      return {
+        ok: true,
+        source: "live_supplier_api",
+        message: s24.cached
+          ? "Showing cached verified Ship24 tracking events."
+          : "Tracking synchronized from Ship24 Universal Tracking API.",
+        record: order,
+      };
+    }
+  }
+
   order.lastTrackingSyncAt = new Date().toISOString();
   saveSupplierLedger();
   return {
     ok: true,
     source: "stored_record",
-    message: "Showing latest verified tracking state (no fabricated tracking events generated).",
+    message: order.trackingNumber ? "Tracking unavailable" : "Awaiting supplier tracking information.",
     record: order,
   };
 }

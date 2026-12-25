@@ -312,6 +312,17 @@ import {
   runScheduledJobWithLock,
   verifyCronSecretHeader,
 } from "./server/cronScheduler.ts";
+import {
+  getCjDropshippingIntegrationStatus,
+  getFedExIntegrationStatus,
+  getShip24IntegrationStatus,
+  normalizeShippingCountryCode,
+  quoteCjDropshippingFreight,
+  sanitizeExternalTrackingUrl,
+  TARGET_SHIPPING_COUNTRIES,
+  trackParcelWithCjDropshipping,
+  trackParcelWithShip24,
+} from "./server/shippingTracking.ts";
 import type {
   DigitalFormatFamily,
   DigitalPublicationStatus,
@@ -2171,18 +2182,94 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     res.status(result.available ? 200 : 400).json(result);
   });
 
-  // Public international shipping calculator across NG, UK, US (never fabricates rates)
+  // Public international shipping calculator across NG, CA, US, GB, GH (never fabricates rates)
   app.post("/api/shipping/quote", async (req: Request, res: Response) => {
     const body = (req.body || {}) as {
       countryCode?: CurrencyCode;
+      destinationCountry?: string;
+      startCountryCode?: string;
+      zip?: string;
+      cjProducts?: Array<{ vid: string; quantity: number }>;
       items?: { productId: string; title?: string; qty: number; division?: string }[];
     };
-    const countryCode = (body.countryCode || "USD") as CurrencyCode;
-    if (!["USD", "NGN", "GBP"].includes(countryCode)) {
-      res.status(400).json({ available: false, reason: "Unsupported destination country/currency code. Supported: NGN, USD, GBP." });
+    const explicitDest = body.destinationCountry ? normalizeShippingCountryCode(body.destinationCountry) : null;
+    if (body.destinationCountry && !explicitDest) {
+      res.status(400).json({
+        available: false,
+        reason: "Shipping quotation unavailable: unsupported destination country. Supported: NG, CA, US, GB, GH.",
+      });
       return;
     }
+    const countryCode = (body.countryCode || "USD") as CurrencyCode;
+    if (!["USD", "NGN", "GBP"].includes(countryCode)) {
+      res.status(400).json({
+        available: false,
+        reason: "Shipping quotation unavailable: unsupported checkout currency code. Supported: NGN, USD, GBP.",
+      });
+      return;
+    }
+
     const items = Array.isArray(body.items) ? body.items : [];
+    const targetIso = explicitDest || normalizeShippingCountryCode(countryCode) || "US";
+
+    // Primary supplier freight quotation via CJdropshipping when variant IDs are provided
+    if (Array.isArray(body.cjProducts) && body.cjProducts.length > 0) {
+      const cjQuote = await quoteCjDropshippingFreight({
+        startCountryCode: String(body.startCountryCode || "CN"),
+        endCountryCode: targetIso,
+        products: body.cjProducts,
+        zip: body.zip,
+      });
+      if (!cjQuote.available) {
+        res.json({
+          available: false,
+          marketCode: targetIso,
+          destinationCountry: TARGET_SHIPPING_COUNTRIES[targetIso].name,
+          methods: [],
+          restrictions: [],
+          supplierNames: [],
+          canRetry: true,
+          reason: cjQuote.reason,
+          containsSandboxEstimate: false,
+        });
+        return;
+      }
+      res.json({
+        available: true,
+        marketCode: targetIso,
+        destinationCountry: TARGET_SHIPPING_COUNTRIES[targetIso].name,
+        methods: cjQuote.options.map((opt, idx) => ({
+          id: `cj_${idx}_${opt.logisticName.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 32)}`,
+          label: opt.logisticName,
+          carrier: opt.logisticName,
+          feeUsd: opt.priceUsd,
+          estimatedDeliveryWindow: opt.estimatedDeliveryWindow,
+          quoteSource: "live_supplier_api",
+        })),
+        restrictions: [],
+        supplierNames: ["CJdropshipping"],
+        containsSandboxEstimate: false,
+      });
+      return;
+    }
+
+    // Never fabricate sandbox/local rates for destinations without verified carrier/supplier coverage (CA, GH)
+    if (explicitDest === "CA" || explicitDest === "GH") {
+      const meta = TARGET_SHIPPING_COUNTRIES[explicitDest];
+      res.json({
+        available: false,
+        marketCode: explicitDest,
+        destinationCountry: meta.name,
+        methods: [],
+        restrictions: [],
+        supplierNames: [],
+        canRetry: true,
+        reason: `Shipping quotation unavailable for ${meta.name} (${explicitDest}). No verified supplier or carrier rate is configured yet — no estimated fee will be added.`,
+        containsSandboxEstimate: false,
+      });
+      return;
+    }
+
     const quote = await quotePhysicalShipping({ countryCode, items });
     res.json(quote);
   });
@@ -2208,10 +2295,12 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
         res.status(403).json({ error: "Forbidden: You can only view tracking for your own orders." });
         return;
       }
+      const safeTrackingUrl = sanitizeExternalTrackingUrl(central.trackingUrl);
       const trackingPayload = isSuperAdmin
-        ? central
+        ? { ...central, trackingUrl: safeTrackingUrl }
         : {
             ...central,
+            trackingUrl: safeTrackingUrl,
             supplierId: undefined,
             items: Array.isArray(central.items)
               ? central.items.map(({ supplierId: _s, supplierProductId: _sp, ...item }) => item)
@@ -2311,6 +2400,121 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
     res.json({
       ...outcome,
       eligibility: outcome.record ? getOrderEligibilityFlags(outcome.record.trackingStage) : undefined,
+    });
+  });
+
+  // Authenticated CJdropshipping primary supplier tracking lookup (owner, verified guest email, or Super Admin)
+  app.post("/api/orders/:orderRef/track-cj", async (req: AuthenticatedRequest, res: Response) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const rl = checkRateLimit(`cj_track:${ip}`, 15, 10 * 60 * 1000);
+    if (!rl.allowed) {
+      res.status(429).json({ ok: false, error: "Too many tracking requests. Please wait a few minutes." });
+      return;
+    }
+    const orderRef = String(req.params.orderRef || "").trim();
+    const central = getCentralOrderTracking(orderRef);
+    if (!central) {
+      res.status(404).json({ ok: false, error: `No tracking record found for ${orderRef}.` });
+      return;
+    }
+    const decoded = await resolveOptionalUser(req);
+    const body = (req.body || {}) as { email?: string; trackingNumber?: string };
+    const bodyEmail = String(body.email || "").trim().toLowerCase();
+    const isSuperAdmin = decoded ? await isElevatedSuperAdminRequest(req, decoded) : false;
+    const ownsAuthed = decoded
+      ? central.userId === decoded.uid ||
+        (Boolean(decoded.email_verified) && Boolean(decoded.email) && central.customerEmail.toLowerCase() === decoded.email!.toLowerCase())
+      : false;
+    const verifiedGuest = Boolean(bodyEmail) && verifyGuestOrderTracking({ orderRef, email: bodyEmail }).ok;
+    if (!isSuperAdmin && !ownsAuthed && !verifiedGuest) {
+      res.status(403).json({ ok: false, error: "Forbidden: Verify order ownership to access parcel tracking." });
+      return;
+    }
+    const targetTrackingNumber = String(central.trackingNumber || body.trackingNumber || "").trim();
+    if (!targetTrackingNumber) {
+      res.json({
+        ok: false,
+        status: "not_found",
+        provider: "cjdropshipping",
+        events: [],
+        message: "Awaiting supplier tracking information.",
+        checkedAt: new Date().toISOString(),
+      });
+      return;
+    }
+    const result = await trackParcelWithCjDropshipping({
+      trackingNumber: targetTrackingNumber,
+    });
+    res.json(result);
+  });
+
+  // Authenticated Ship24 universal parcel tracking lookup (DHL/UPS/other parcels; owner, verified guest email, or Super Admin)
+  app.post("/api/orders/:orderRef/track-ship24", async (req: AuthenticatedRequest, res: Response) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const rl = checkRateLimit(`ship24_track:${ip}`, 15, 10 * 60 * 1000);
+    if (!rl.allowed) {
+      res.status(429).json({ ok: false, error: "Too many Ship24 tracking requests. Please wait a few minutes." });
+      return;
+    }
+    const orderRef = String(req.params.orderRef || "").trim();
+    const central = getCentralOrderTracking(orderRef);
+    if (!central) {
+      res.status(404).json({ ok: false, error: `No tracking record found for ${orderRef}.` });
+      return;
+    }
+    const decoded = await resolveOptionalUser(req);
+    const body = (req.body || {}) as { email?: string; trackingNumber?: string };
+    const bodyEmail = String(body.email || "").trim().toLowerCase();
+    const isSuperAdmin = decoded ? await isElevatedSuperAdminRequest(req, decoded) : false;
+    const ownsAuthed = decoded
+      ? central.userId === decoded.uid ||
+        (Boolean(decoded.email_verified) && Boolean(decoded.email) && central.customerEmail.toLowerCase() === decoded.email!.toLowerCase())
+      : false;
+    const verifiedGuest = Boolean(bodyEmail) && verifyGuestOrderTracking({ orderRef, email: bodyEmail }).ok;
+    if (!isSuperAdmin && !ownsAuthed && !verifiedGuest) {
+      res.status(403).json({ ok: false, error: "Forbidden: Verify order ownership to access parcel tracking." });
+      return;
+    }
+    const targetTrackingNumber = String(central.trackingNumber || body.trackingNumber || "").trim();
+    if (!targetTrackingNumber) {
+      res.json({
+        ok: false,
+        status: "not_found",
+        provider: "ship24",
+        cached: false,
+        events: [],
+        message: "Awaiting supplier tracking information.",
+        checkedAt: new Date().toISOString(),
+      });
+      return;
+    }
+    const result = await trackParcelWithShip24({
+      trackingNumber: targetTrackingNumber,
+      destinationCountry: central.marketCode,
+    });
+    res.json(result);
+  });
+
+  // Super Admin carrier & tracking provider readiness snapshot (zero secret values; no direct DHL/UPS accounts required)
+  app.get("/api/admin/shipping/providers-status", requireVerifiedAdmin, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({
+      ok: true,
+      cjdropshipping: getCjDropshippingIntegrationStatus(),
+      ship24: getShip24IntegrationStatus(),
+      dhl: {
+        id: "dhl",
+        directAccountRequired: false,
+        trackingProvider: "ship24",
+        note: "No direct DHL account or API key required. Tracked via Ship24 when a genuine tracking number is available.",
+      },
+      ups: {
+        id: "ups",
+        directAccountRequired: false,
+        trackingProvider: "ship24",
+        note: "No direct UPS account or API key required. Tracked via Ship24 when a genuine tracking number is available.",
+      },
+      fedex: getFedExIntegrationStatus(),
+      targetCountries: Object.values(TARGET_SHIPPING_COUNTRIES),
     });
   });
 

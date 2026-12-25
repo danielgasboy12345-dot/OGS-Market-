@@ -1712,16 +1712,7 @@ export function CheckoutView() {
 
               <dl className="space-y-2.5 border-t border-light-outline-variant pt-gutter-md font-body text-body-md">
                 {(() => {
-                  const isExpress = (selectedShippingOption?.label || selectedShippingOption?.id || '')
-                    .toLowerCase()
-                    .includes('express');
-                  const shipFees: Record<string, { standard: number; express: number }> = {
-                    NGN: { standard: 5500, express: 12000 },
-                    USD: { standard: 12.0, express: 24.0 },
-                    GBP: { standard: 9.5, express: 19.0 },
-                  };
-                  const activeFeeTable = shipFees[gatewayCurrency] || shipFees.USD;
-                  const indieShip = hasPhysical ? (isExpress ? activeFeeTable.express : activeFeeTable.standard) : 0;
+                  const shippingQuoteMissing = hasPhysical && (!shippingQuote.available || !selectedShippingOption);
                   const indieSubtotal = isCurrencyPriceBlocked
                     ? null
                     : activeItems.reduce((sum, item) => {
@@ -1729,11 +1720,11 @@ export function CheckoutView() {
                         return sum + (unit ?? 0) * item.qty;
                       }, 0);
                   const indieTotal =
-                    quote && quote.transactionCurrency === gatewayCurrency
-                      ? quote.transactionAmount
-                      : indieSubtotal === null
-                        ? null
-                        : indieSubtotal + indieShip;
+                    shippingQuoteMissing
+                      ? null
+                      : quote && quote.transactionCurrency === gatewayCurrency
+                        ? quote.transactionAmount
+                        : null;
                   return (
                     <>
                       <div className="flex justify-between">
@@ -1745,10 +1736,14 @@ export function CheckoutView() {
                         </dd>
                       </div>
                       {hasPhysical && (
-                        <div className="flex justify-between">
+                        <div className="flex justify-between gap-2">
                           <dt className="text-light-on-surface-variant">Shipping (Physical)</dt>
-                          <dd className="font-semibold text-light-on-surface tabular-nums">
-                            {formatIndependentPrice(indieShip, gatewayCurrency)}
+                          <dd className="font-semibold text-light-on-surface tabular-nums text-right">
+                            {shippingQuote.loading
+                              ? 'Checking live rate...'
+                              : shippingQuoteMissing || !selectedShippingOption
+                                ? 'Shipping quotation unavailable'
+                                : formatExactCurrencyAmount(selectedShippingOption.feeUsd, 'USD')}
                           </dd>
                         </div>
                       )}
@@ -1758,14 +1753,16 @@ export function CheckoutView() {
                           <dd className="font-semibold text-success">Instant &bull; Free</dd>
                         </div>
                       )}
-                      <div className="flex justify-between border-t border-light-outline-variant pt-gutter-sm">
+                      <div className="flex justify-between border-t border-light-outline-variant pt-gutter-sm gap-2">
                         <dt className="font-headline text-title-lg text-light-on-surface">
                           Total ({gatewayCurrency})
                         </dt>
-                        <dd className="font-headline text-headline-sm text-light-primary tabular-nums">
-                          {indieTotal === null
-                            ? `Unavailable in ${gatewayCurrency}`
-                            : formatIndependentPrice(indieTotal, gatewayCurrency)}
+                        <dd className="font-headline text-headline-sm text-light-primary tabular-nums text-right">
+                          {shippingQuoteMissing
+                            ? 'Pending shipping quote'
+                            : indieTotal === null
+                              ? `Unavailable in ${gatewayCurrency}`
+                              : formatIndependentPrice(indieTotal, gatewayCurrency)}
                         </dd>
                       </div>
                     </>

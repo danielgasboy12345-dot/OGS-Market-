@@ -1,8 +1,8 @@
 // server.ts
 import "dotenv/config";
 import express from "express";
-import fs24 from "node:fs";
-import path24 from "node:path";
+import fs25 from "node:fs";
+import path25 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { GoogleGenAI } from "@google/genai";
 import { getApps as getApps2, initializeApp as initializeApp2 } from "firebase-admin/app";
@@ -10,9 +10,9 @@ import { getAuth } from "firebase-admin/auth";
 
 // server/analytics.ts
 import crypto10 from "node:crypto";
-import fs9 from "node:fs";
-import os8 from "node:os";
-import path9 from "node:path";
+import fs10 from "node:fs";
+import os9 from "node:os";
+import path10 from "node:path";
 
 // server/firebaseDurable.ts
 import crypto from "node:crypto";
@@ -412,7 +412,8 @@ var STORE_PERSISTENCE_STRATEGIES = {
   product_intel_store: { mode: "optimistic_version" },
   experience_store: { mode: "optimistic_version" },
   beta_launch_store: { mode: "optimistic_version" },
-  launch_readiness_store: { mode: "optimistic_version" }
+  launch_readiness_store: { mode: "optimistic_version" },
+  ship24_tracking_cache: { mode: "optimistic_version" }
 };
 var knownStoreVersions = /* @__PURE__ */ new Map();
 var FIRESTORE_SAFE_SNAPSHOT_BYTES = 85e4;
@@ -3737,9 +3738,9 @@ function listVerifiedPaidTransactions() {
 
 // server/suppliers.ts
 import crypto4 from "node:crypto";
-import fs4 from "node:fs";
-import os3 from "node:os";
-import path4 from "node:path";
+import fs5 from "node:fs";
+import os4 from "node:os";
+import path5 from "node:path";
 
 // server/email.ts
 import fs3 from "node:fs";
@@ -4354,6 +4355,426 @@ ${params.ctaLabel || "Explore OGS Market"}: ${safeCtaUrl}` : "",
   });
 }
 
+// server/shippingTracking.ts
+import fs4 from "node:fs";
+import os3 from "node:os";
+import path4 from "node:path";
+var TARGET_SHIPPING_COUNTRIES = {
+  NG: {
+    code: "NG",
+    name: "Nigeria",
+    primaryCurrency: "NGN",
+    supportedCheckoutCurrencies: ["NGN", "USD", "GBP"],
+    ship24Supported: true
+  },
+  CA: {
+    code: "CA",
+    name: "Canada",
+    primaryCurrency: "CAD",
+    supportedCheckoutCurrencies: ["USD", "GBP", "NGN"],
+    ship24Supported: true
+  },
+  US: {
+    code: "US",
+    name: "United States",
+    primaryCurrency: "USD",
+    supportedCheckoutCurrencies: ["USD", "GBP", "NGN"],
+    ship24Supported: true
+  },
+  GB: {
+    code: "GB",
+    name: "United Kingdom",
+    primaryCurrency: "GBP",
+    supportedCheckoutCurrencies: ["GBP", "USD", "NGN"],
+    ship24Supported: true
+  },
+  GH: {
+    code: "GH",
+    name: "Ghana",
+    primaryCurrency: "GHS",
+    supportedCheckoutCurrencies: ["USD", "GBP", "NGN"],
+    ship24Supported: true
+  }
+};
+function normalizeShippingCountryCode(raw) {
+  const clean = String(raw || "").trim().toUpperCase();
+  if (!clean) return null;
+  if (clean === "UK") return "GB";
+  if (clean === "NGN") return "NG";
+  if (clean === "USD") return "US";
+  if (clean === "GBP") return "GB";
+  if (clean === "CAD") return "CA";
+  if (clean === "GHS") return "GH";
+  if (clean === "NG" || clean === "CA" || clean === "US" || clean === "GB" || clean === "GH") {
+    return clean;
+  }
+  return null;
+}
+function sanitizeTrackingNumber(raw) {
+  const cleaned = String(raw || "").trim().toUpperCase();
+  if (!cleaned) return { ok: false, error: "Tracking number is required." };
+  if (cleaned.length < 6 || cleaned.length > 40) {
+    return { ok: false, error: "Tracking number length must be between 6 and 40 characters." };
+  }
+  if (!/^[A-Z0-9-]+$/.test(cleaned)) {
+    return { ok: false, error: "Tracking number contains invalid characters (only A\u2013Z, 0\u20139, and hyphens allowed)." };
+  }
+  if (/^(0+|1+|TEST|FAKE|DEMO|SAMPLE|NONE|N\/A)$/.test(cleaned)) {
+    return { ok: false, error: "Placeholder or invalid tracking number rejected." };
+  }
+  return { ok: true, value: cleaned };
+}
+function isPrivateOrLocalHostname(hostname) {
+  const h = hostname.trim().toLowerCase();
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "0.0.0.0" || h.endsWith(".local") || h.endsWith(".internal")) {
+    return true;
+  }
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  return false;
+}
+function sanitizeExternalTrackingUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s || /[\r\n\t\0<>]/.test(s)) return void 0;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== "https:") return void 0;
+    if (!u.hostname || isPrivateOrLocalHostname(u.hostname)) return void 0;
+    if (u.username || u.password) return void 0;
+    return u.toString();
+  } catch {
+    return void 0;
+  }
+}
+var CACHE_FILE = path4.join(os3.tmpdir(), "ogs-ship24-cache-v1.json");
+var SHIP24_CACHE_TTL_MS = 30 * 60 * 1e3;
+var DEFAULT_SHIP24_MONTHLY_LIMIT = 10;
+function currentMonthKey(nowMs = Date.now()) {
+  const d = new Date(nowMs);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+function defaultCacheStore() {
+  return {
+    monthKey: currentMonthKey(),
+    monthlyCreatesUsed: 0,
+    entries: {}
+  };
+}
+var cacheStore = defaultCacheStore();
+function saveCacheStore() {
+  const keys = Object.keys(cacheStore.entries);
+  if (keys.length > 100) {
+    keys.sort((a, b) => (cacheStore.entries[a]?.cachedAtMs || 0) - (cacheStore.entries[b]?.cachedAtMs || 0)).slice(0, keys.length - 100).forEach((k) => {
+      delete cacheStore.entries[k];
+    });
+  }
+  if (isDurableFirestoreReady()) {
+    scheduleDurableStoreSave("ship24_tracking_cache", cacheStore);
+    return;
+  }
+  if (!isEphemeralTmpAllowed()) {
+    return;
+  }
+  try {
+    fs4.writeFileSync(CACHE_FILE, JSON.stringify(cacheStore, null, 2), { mode: 384 });
+  } catch {
+  }
+}
+registerDurableHydrator(async () => {
+  const snap = await loadDurableStoreSnapshot("ship24_tracking_cache");
+  if (snap && typeof snap === "object" && snap.entries && typeof snap.entries === "object") {
+    const curMonth = currentMonthKey();
+    cacheStore = snap.monthKey === curMonth ? { monthKey: snap.monthKey, monthlyCreatesUsed: Number(snap.monthlyCreatesUsed || 0), entries: snap.entries } : defaultCacheStore();
+  }
+});
+function getShip24MonthlyLimit() {
+  const raw = Number((process.env.SHIP24_MONTHLY_LIMIT || "").trim());
+  if (Number.isFinite(raw) && raw >= 1 && raw <= 1e6) return Math.floor(raw);
+  return DEFAULT_SHIP24_MONTHLY_LIMIT;
+}
+function getShip24IntegrationStatus() {
+  const configured = Boolean((process.env.SHIP24_API_KEY || "").trim());
+  const curMonth = currentMonthKey();
+  const used = cacheStore.monthKey === curMonth ? cacheStore.monthlyCreatesUsed : 0;
+  const monthlyLimit = getShip24MonthlyLimit();
+  return {
+    id: "ship24",
+    name: "Ship24 Universal Tracking",
+    configured,
+    integrationStatus: !configured ? "awaiting_api_credentials" : used >= monthlyLimit ? "quota_exhausted" : "live_connected",
+    freeTierVerifiedDate: "2026-12-25",
+    freeTierLimitNote: "Free tier: 10 shipments/month ($0, no credit card, hard stop at quota, webhooks included).",
+    monthlyQuotaUsed: used,
+    monthlyQuotaLimit: monthlyLimit,
+    supportsDhlAndUps: true,
+    supportedTargetCountries: ["NG", "CA", "US", "GB", "GH"],
+    missingRequirement: configured ? used >= monthlyLimit ? `Monthly Ship24 quota reached (${used}/${monthlyLimit}). Waiting for next UTC month reset or approved upgrade.` : "SHIP24_API_KEY configured (server-side only)." : "Optional: Add SHIP24_API_KEY in server environment variables to enable unified DHL/UPS/FedEx/postal tracking."
+  };
+}
+async function trackParcelWithShip24(params) {
+  const nowMs = Date.now();
+  const checkedAt = new Date(nowMs).toISOString();
+  const san = sanitizeTrackingNumber(params.trackingNumber);
+  if (!san.ok) {
+    return {
+      ok: false,
+      status: "invalid_tracking_number",
+      provider: "ship24",
+      cached: false,
+      events: [],
+      message: san.error,
+      checkedAt
+    };
+  }
+  const trackingNumber = san.value;
+  const apiKey = (process.env.SHIP24_API_KEY || "").trim();
+  if (!apiKey || apiKey.startsWith("MY_")) {
+    return {
+      ok: false,
+      status: "not_configured",
+      provider: "ship24",
+      cached: false,
+      trackingNumber,
+      events: [],
+      message: "Ship24 tracking is disabled because SHIP24_API_KEY is not configured on the server.",
+      checkedAt
+    };
+  }
+  const curMonth = currentMonthKey(nowMs);
+  if (cacheStore.monthKey !== curMonth) {
+    cacheStore.monthKey = curMonth;
+    cacheStore.monthlyCreatesUsed = 0;
+  }
+  const destIso = normalizeShippingCountryCode(params.destinationCountry) || void 0;
+  const cacheKey = `${trackingNumber}::${destIso || "ANY"}`;
+  const cachedEntry = cacheStore.entries[cacheKey];
+  if (cachedEntry && !params.forceRefresh && nowMs - cachedEntry.cachedAtMs < SHIP24_CACHE_TTL_MS) {
+    return {
+      ok: cachedEntry.status === "found",
+      status: cachedEntry.status,
+      provider: "ship24",
+      cached: true,
+      trackingNumber,
+      trackerId: cachedEntry.trackerId,
+      courierCode: cachedEntry.courierCode,
+      statusMilestone: cachedEntry.statusMilestone,
+      events: cachedEntry.events,
+      message: cachedEntry.status === "found" ? "Showing cached verified Ship24 tracking events." : "No tracking events found yet (cached result).",
+      checkedAt
+    };
+  }
+  const limit = getShip24MonthlyLimit();
+  if (!cachedEntry && cacheStore.monthlyCreatesUsed >= limit) {
+    return {
+      ok: false,
+      status: "quota_exhausted",
+      provider: "ship24",
+      cached: false,
+      trackingNumber,
+      events: [],
+      message: `Ship24 monthly tracking quota reached (${cacheStore.monthlyCreatesUsed}/${limit}). No paid overage requested.`,
+      checkedAt
+    };
+  }
+  const fetchFn = params.fetchImpl || fetch;
+  const timeoutMs = Math.max(1e3, Math.min(12e3, params.timeoutMs ?? 6e3));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const payload = { trackingNumber };
+    if (destIso) payload.destinationCountryCode = destIso;
+    if (params.destinationPostCode) {
+      const cleanPost = String(params.destinationPostCode).trim().slice(0, 20);
+      if (/^[A-Za-z0-9 -]+$/.test(cleanPost)) payload.destinationPostCode = cleanPost;
+    }
+    const res = await fetchFn("https://api.ship24.com/public/v1/trackers/track", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        Accept: "application/json"
+      },
+      body: JSON.stringify(payload),
+      redirect: "error",
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (res.status === 429) {
+      return {
+        ok: false,
+        status: "rate_limited",
+        provider: "ship24",
+        cached: false,
+        trackingNumber,
+        events: [],
+        message: "Ship24 rate limit reached (HTTP 429). Please retry shortly.",
+        checkedAt
+      };
+    }
+    if (res.status === 402 || res.status === 403) {
+      const lowerBody = (await res.text().catch(() => "")).toLowerCase();
+      const isQuota = res.status === 402 || lowerBody.includes("quota") || lowerBody.includes("limit");
+      return {
+        ok: false,
+        status: isQuota ? "quota_exhausted" : "provider_error",
+        provider: "ship24",
+        cached: false,
+        trackingNumber,
+        events: [],
+        message: isQuota ? "Ship24 plan quota exhausted. Tracking disabled gracefully without billing." : "Ship24 authentication/authorization failed. Verify SHIP24_API_KEY on server.",
+        checkedAt
+      };
+    }
+    if (res.status === 404) {
+      cacheStore.entries[cacheKey] = {
+        trackingNumber,
+        destinationCountry: destIso,
+        events: [],
+        status: "not_found",
+        cachedAtMs: nowMs
+      };
+      saveCacheStore();
+      return {
+        ok: false,
+        status: "not_found",
+        provider: "ship24",
+        cached: false,
+        trackingNumber,
+        events: [],
+        message: "Tracking number was not recognized or has no carrier scans yet.",
+        checkedAt
+      };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: "provider_error",
+        provider: "ship24",
+        cached: false,
+        trackingNumber,
+        events: [],
+        message: `Ship24 returned HTTP ${res.status}. No tracking events generated.`,
+        checkedAt
+      };
+    }
+    const json = await res.json();
+    const first = json?.data?.trackings?.[0];
+    if (!first || !Array.isArray(first.events)) {
+      return {
+        ok: false,
+        status: "not_found",
+        provider: "ship24",
+        cached: false,
+        trackingNumber,
+        events: [],
+        message: "Ship24 returned no tracking events for this number yet.",
+        checkedAt
+      };
+    }
+    const events = first.events.filter((e) => e && typeof e === "object" && (e.status || e.statusMilestone)).map((e, idx) => ({
+      eventId: String(e.eventId || `${trackingNumber}-${idx}`).slice(0, 80),
+      occurrenceDatetime: String(e.occurrenceDatetime || checkedAt).slice(0, 40),
+      status: String(e.status || e.statusMilestone || "update").slice(0, 160),
+      statusMilestone: String(e.statusMilestone || "in_transit").slice(0, 60),
+      location: String(e.location || "").slice(0, 120),
+      courierCode: String(e.courierCode || "").slice(0, 40)
+    })).sort((a, b) => Date.parse(b.occurrenceDatetime) - Date.parse(a.occurrenceDatetime));
+    const statusMilestone = first.shipment?.statusMilestone ? String(first.shipment.statusMilestone).slice(0, 60) : events[0]?.statusMilestone;
+    const courierCode = events[0]?.courierCode || void 0;
+    const trackerId = first.tracker?.trackerId ? String(first.tracker.trackerId).slice(0, 80) : void 0;
+    if (!cachedEntry) {
+      cacheStore.monthlyCreatesUsed += 1;
+    }
+    cacheStore.entries[cacheKey] = {
+      trackingNumber,
+      destinationCountry: destIso,
+      trackerId,
+      courierCode,
+      statusMilestone,
+      events,
+      status: events.length > 0 ? "found" : "not_found",
+      cachedAtMs: nowMs
+    };
+    saveCacheStore();
+    return {
+      ok: events.length > 0,
+      status: events.length > 0 ? "found" : "not_found",
+      provider: "ship24",
+      cached: false,
+      trackingNumber,
+      trackerId,
+      courierCode,
+      statusMilestone,
+      events,
+      message: events.length > 0 ? `Retrieved ${events.length} verified tracking event(s) from Ship24.` : "Tracker created on Ship24; awaiting first carrier scan.",
+      checkedAt
+    };
+  } catch (err) {
+    clearTimeout(timer);
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    return {
+      ok: false,
+      status: isAbort ? "timeout" : "provider_error",
+      provider: "ship24",
+      cached: false,
+      trackingNumber,
+      events: [],
+      message: isAbort ? "Ship24 request timed out. Please retry shortly." : "Unable to reach Ship24 tracking service. Showing no fabricated events.",
+      checkedAt
+    };
+  }
+}
+function getFedExIntegrationStatus() {
+  const apiKey = (process.env.FEDEX_API_KEY || "").trim();
+  const secretKey = (process.env.FEDEX_SECRET_KEY || "").trim();
+  const accountNumber = (process.env.FEDEX_ACCOUNT_NUMBER || "").trim();
+  const envMode = (process.env.FEDEX_ENV || "sandbox").trim().toLowerCase() === "production" ? "production" : "sandbox";
+  let status;
+  let missingRequirement;
+  if (!apiKey && !secretKey) {
+    status = "awaiting_api_credentials";
+    missingRequirement = "Optional: Add FEDEX_API_KEY + FEDEX_SECRET_KEY (and FEDEX_ACCOUNT_NUMBER for negotiated rates). Meter Number is deprecated in FedEx REST API.";
+  } else if (apiKey && !secretKey) {
+    status = "missing_secret";
+    missingRequirement = "FEDEX_API_KEY is set, but FEDEX_SECRET_KEY is required for FedEx REST OAuth 2.0 token exchange.";
+  } else if (!apiKey && secretKey) {
+    status = "missing_secret";
+    missingRequirement = "FEDEX_SECRET_KEY is set, but FEDEX_API_KEY (Client ID) is also required.";
+  } else {
+    status = envMode === "production" ? "configured_production" : "configured_sandbox";
+    missingRequirement = accountNumber ? `FedEx REST OAuth credentials configured (${envMode}).` : `FedEx REST OAuth configured (${envMode}). Add FEDEX_ACCOUNT_NUMBER for account-specific rate quotes.`;
+  }
+  return {
+    id: "fedex",
+    name: "FedEx REST API (OAuth 2.0)",
+    envMode,
+    accountNumberConfigured: Boolean(accountNumber),
+    meterNumberRequired: false,
+    integrationStatus: status === "configured_production" || status === "configured_sandbox" ? "live_connected" : "awaiting_api_credentials",
+    detailStatus: status,
+    missingRequirement
+  };
+}
+function getCjDropshippingIntegrationStatus() {
+  const configured = Boolean((process.env.CJ_DROPSHIPPING_API_KEY || "").trim());
+  return {
+    id: "cjdropshipping",
+    name: "CJdropshipping API v2.0 (Read-Only Quotes)",
+    configured,
+    integrationStatus: configured ? "live_connected" : "awaiting_api_credentials",
+    readOnlyMode: true,
+    verifiedDate: "2026-12-25",
+    missingRequirement: configured ? "CJ_DROPSHIPPING_API_KEY configured (read-only freight quoting; live order creation intentionally disabled during development)." : "Optional: Add CJ_DROPSHIPPING_API_KEY in server env vars to fetch genuine supplier freight quotes."
+  };
+}
+
 // server/suppliers.ts
 var VALID_TRACKING_STAGES = [
   "payment_confirmed",
@@ -4417,7 +4838,7 @@ var MARKET_LABELS = {
   UK: "United Kingdom",
   US: "United States"
 };
-var SUPPLIER_LEDGER_FILE = path4.join(os3.tmpdir(), "ogs-market-supplier-ledger-v1.json");
+var SUPPLIER_LEDGER_FILE = path5.join(os4.tmpdir(), "ogs-market-supplier-ledger-v1.json");
 function isPrivateOrMetadataHost(hostname) {
   const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (!h) return true;
@@ -4530,8 +4951,8 @@ function buildDefaultSuppliers() {
 }
 function loadSupplierLedger() {
   try {
-    if (fs4.existsSync(SUPPLIER_LEDGER_FILE)) {
-      const parsed = JSON.parse(fs4.readFileSync(SUPPLIER_LEDGER_FILE, "utf8"));
+    if (fs5.existsSync(SUPPLIER_LEDGER_FILE)) {
+      const parsed = JSON.parse(fs5.readFileSync(SUPPLIER_LEDGER_FILE, "utf8"));
       if (Array.isArray(parsed.suppliers) && parsed.suppliers.length > 0) {
         return {
           suppliers: parsed.suppliers,
@@ -4599,7 +5020,7 @@ function saveSupplierLedger() {
       console.error("[suppliers] Refusing ephemeral /tmp write in production because durable Firestore is unavailable.");
       return;
     }
-    fs4.writeFileSync(SUPPLIER_LEDGER_FILE, JSON.stringify(supplierLedger, null, 2), {
+    fs5.writeFileSync(SUPPLIER_LEDGER_FILE, JSON.stringify(supplierLedger, null, 2), {
       encoding: "utf8",
       mode: 384
     });
@@ -5040,6 +5461,12 @@ async function adapterQuoteShipping(supplier, marketCode, totalUnits, productIds
     }
   }
   if (supplier.adapterType === "sandbox_mock") {
+    if (process.env.NODE_ENV === "production" && (process.env.PAYMENT_MODE || "test").trim().toLowerCase() === "live") {
+      return {
+        available: false,
+        reason: `Shipping quotation unavailable: sandbox estimate rates are blocked in live production for ${MARKET_LABELS[marketCode]}. Connect a verified carrier or supplier rate API.`
+      };
+    }
     if (supplier.sandboxScenario === "shipping_unavailable" || supplier.sandboxScenario === "api_error_always") {
       return {
         available: false,
@@ -5897,7 +6324,7 @@ async function quotePhysicalShipping(params) {
         restrictions: [],
         supplierNames,
         reason: quote.reason,
-        containsSandboxEstimate
+        containsSandboxEstimate: false
       };
     }
     const stdMethod = quote.methods[0];
@@ -6285,8 +6712,10 @@ function acknowledgeSupplierAlert(alertId) {
 }
 function getCarrierIntegrationsStatus() {
   const dhlLive = Boolean((process.env.DHL_API_KEY || "").trim());
-  const fedexLive = Boolean((process.env.FEDEX_API_KEY || "").trim());
   const upsLive = Boolean((process.env.UPS_API_KEY || "").trim());
+  const fedex = getFedExIntegrationStatus();
+  const ship24 = getShip24IntegrationStatus();
+  const cj = getCjDropshippingIntegrationStatus();
   return [
     {
       id: "dhl_express",
@@ -6295,16 +6724,16 @@ function getCarrierIntegrationsStatus() {
       integrationStatus: dhlLive ? "live_connected" : "awaiting_api_credentials",
       trackingUrlSupported: true,
       webhookSupported: true,
-      missingRequirement: dhlLive ? "Live DHL API key configured." : "Add DHL_API_KEY & DHL_WEBHOOK_SECRET in server secrets for live carrier API events."
+      missingRequirement: dhlLive ? "Optional DHL_API_KEY configured." : "Optional: DHL_API_KEY is unset (checkout and other carriers continue operating normally)."
     },
     {
       id: "fedex",
-      name: "FedEx International",
+      name: "FedEx International (REST OAuth 2.0)",
       markets: ["NG", "UK", "US"],
-      integrationStatus: fedexLive ? "live_connected" : "awaiting_api_credentials",
+      integrationStatus: fedex.integrationStatus,
       trackingUrlSupported: true,
       webhookSupported: true,
-      missingRequirement: fedexLive ? "Live FedEx API key configured." : "Add FEDEX_API_KEY & FEDEX_API_SECRET for real-time rates and scans."
+      missingRequirement: fedex.missingRequirement
     },
     {
       id: "ups",
@@ -6313,7 +6742,25 @@ function getCarrierIntegrationsStatus() {
       integrationStatus: upsLive ? "live_connected" : "awaiting_api_credentials",
       trackingUrlSupported: true,
       webhookSupported: true,
-      missingRequirement: upsLive ? "Live UPS API key configured." : "Add UPS_API_KEY for live tracking & rates."
+      missingRequirement: upsLive ? "Optional UPS_API_KEY configured." : "Optional: UPS_API_KEY is unset (checkout and other carriers continue operating normally)."
+    },
+    {
+      id: "ship24",
+      name: "Ship24 Universal Tracking",
+      markets: ["NG", "UK", "US"],
+      integrationStatus: ship24.integrationStatus === "live_connected" ? "live_connected" : "awaiting_api_credentials",
+      trackingUrlSupported: false,
+      webhookSupported: true,
+      missingRequirement: ship24.missingRequirement
+    },
+    {
+      id: "cjdropshipping",
+      name: "CJdropshipping API v2.0 (Read-Only Quotes)",
+      markets: ["NG", "UK", "US"],
+      integrationStatus: cj.integrationStatus,
+      trackingUrlSupported: false,
+      webhookSupported: true,
+      missingRequirement: cj.missingRequirement
     },
     {
       id: "dpd_royal_mail",
@@ -6322,7 +6769,7 @@ function getCarrierIntegrationsStatus() {
       integrationStatus: "awaiting_api_credentials",
       trackingUrlSupported: true,
       webhookSupported: false,
-      missingRequirement: "Configure via external supplier REST tracking webhook or carrier API."
+      missingRequirement: "Configure via external supplier REST tracking webhook or Ship24."
     },
     {
       id: "skynet_sandbox",
@@ -6634,6 +7081,25 @@ async function refreshOrderTracking(params) {
           attempts: 1
         });
       }
+    }
+  }
+  if (order.trackingNumber && (process.env.SHIP24_API_KEY || "").trim()) {
+    const s24 = await trackParcelWithShip24({
+      trackingNumber: order.trackingNumber,
+      destinationCountry: order.marketCode
+    });
+    if (s24.ok && s24.events.length > 0) {
+      const safeUrl = sanitizeExternalTrackingUrl(order.trackingUrl);
+      order.carrierName = order.carrierName || s24.courierCode || void 0;
+      order.trackingUrl = safeUrl;
+      order.lastTrackingSyncAt = (/* @__PURE__ */ new Date()).toISOString();
+      saveSupplierLedger();
+      return {
+        ok: true,
+        source: "live_supplier_api",
+        message: s24.cached ? "Showing cached verified Ship24 tracking events." : "Tracking synchronized from Ship24 Universal Tracking API.",
+        record: order
+      };
     }
   }
   order.lastTrackingSyncAt = (/* @__PURE__ */ new Date()).toISOString();
@@ -6975,9 +7441,9 @@ function getAdminShippingOverview(filters) {
 
 // server/digital.ts
 import crypto6 from "node:crypto";
-import fs5 from "node:fs";
-import os4 from "node:os";
-import path5 from "node:path";
+import fs6 from "node:fs";
+import os5 from "node:os";
+import path6 from "node:path";
 
 // server/digitalObjectStore.ts
 import crypto5 from "node:crypto";
@@ -7186,8 +7652,8 @@ var ALLOWED_DIGITAL_EXTENSIONS = {
   ".jpeg": { family: "template", mimes: ["image/jpeg"], label: "JPEG Resource" },
   ".webp": { family: "template", mimes: ["image/webp"], label: "WebP Resource" }
 };
-var STORE_FILE = path5.join(os4.tmpdir(), "ogs-market-digital-store-v1.json");
-var PRIVATE_VAULT_DIR = path5.resolve(os4.tmpdir(), "ogs-market-digital-vault");
+var STORE_FILE = path6.join(os5.tmpdir(), "ogs-market-digital-store-v1.json");
+var PRIVATE_VAULT_DIR = path6.resolve(os5.tmpdir(), "ogs-market-digital-vault");
 var EPHEMERAL_SIGNING_SECRET = crypto6.randomBytes(32).toString("hex");
 function getSigningSecret() {
   const configured = (process.env.DIGITAL_DOWNLOAD_SIGNING_SECRET || process.env.ADMIN_SECURITY_SECRET || "").trim();
@@ -7204,15 +7670,15 @@ function getSigningSecret() {
   return EPHEMERAL_SIGNING_SECRET;
 }
 function ensureVaultDir() {
-  if (!fs5.existsSync(PRIVATE_VAULT_DIR)) {
-    fs5.mkdirSync(PRIVATE_VAULT_DIR, { recursive: true });
+  if (!fs6.existsSync(PRIVATE_VAULT_DIR)) {
+    fs6.mkdirSync(PRIVATE_VAULT_DIR, { recursive: true });
   }
 }
 function resolveVaultPathSafely(relativePath) {
   ensureVaultDir();
   const cleanRel = relativePath.replace(/^[/\\]+/, "");
-  const resolved = path5.resolve(PRIVATE_VAULT_DIR, cleanRel);
-  if (!resolved.startsWith(PRIVATE_VAULT_DIR + path5.sep)) {
+  const resolved = path6.resolve(PRIVATE_VAULT_DIR, cleanRel);
+  if (!resolved.startsWith(PRIVATE_VAULT_DIR + path6.sep)) {
     throw new Error("Blocked invalid storage path outside private digital vault.");
   }
   return resolved;
@@ -7223,14 +7689,14 @@ function sanitizeSafeSegment(raw, fallback) {
 }
 function writeVaultFile(productId, version, safeFileName, buffer) {
   ensureVaultDir();
-  const rel = path5.join(
+  const rel = path6.join(
     sanitizeSafeSegment(productId, "digital-item"),
     `v-${sanitizeSafeSegment(version, "1.0.0")}`,
     `${Date.now()}-${sanitizeSafeSegment(safeFileName, "asset.bin")}`
   );
   const abs = resolveVaultPathSafely(rel);
-  fs5.mkdirSync(path5.dirname(abs), { recursive: true });
-  fs5.writeFileSync(abs, buffer);
+  fs6.mkdirSync(path6.dirname(abs), { recursive: true });
+  fs6.writeFileSync(abs, buffer);
   const checksumSha256 = crypto6.createHash("sha256").update(buffer).digest("hex");
   return { relativePath: rel, checksumSha256 };
 }
@@ -7338,8 +7804,8 @@ function seedBuiltinDigitalPackages() {
 }
 function loadStore() {
   try {
-    if (fs5.existsSync(STORE_FILE)) {
-      const parsed = JSON.parse(fs5.readFileSync(STORE_FILE, "utf8"));
+    if (fs6.existsSync(STORE_FILE)) {
+      const parsed = JSON.parse(fs6.readFileSync(STORE_FILE, "utf8"));
       if (Array.isArray(parsed.products) && parsed.products.length > 0) {
         return {
           products: parsed.products,
@@ -7358,7 +7824,7 @@ function loadStore() {
     auditLogs: []
   };
   try {
-    fs5.writeFileSync(STORE_FILE, JSON.stringify(seeded, null, 2), "utf8");
+    fs6.writeFileSync(STORE_FILE, JSON.stringify(seeded, null, 2), "utf8");
   } catch {
   }
   return seeded;
@@ -7393,7 +7859,7 @@ function saveStore() {
       console.error("[digital] Refusing ephemeral /tmp write in production because durable Firestore is unavailable.");
       return;
     }
-    fs5.writeFileSync(STORE_FILE, JSON.stringify(digitalStore, null, 2), "utf8");
+    fs6.writeFileSync(STORE_FILE, JSON.stringify(digitalStore, null, 2), "utf8");
   } catch {
   }
 }
@@ -7409,12 +7875,12 @@ function appendDigitalAudit(actor, action, targetId, detail) {
   saveStore();
 }
 function validateDigitalFileUpload(params) {
-  const cleanOriginal = path5.basename(params.fileName || "").trim();
+  const cleanOriginal = path6.basename(params.fileName || "").trim();
   if (!cleanOriginal) {
     return { ok: false, error: "File name is required." };
   }
   const lower = cleanOriginal.toLowerCase();
-  const ext = path5.extname(lower);
+  const ext = path6.extname(lower);
   if (!ext) {
     return { ok: false, error: "File extension is missing and required for validation." };
   }
@@ -7758,7 +8224,7 @@ async function grantDigitalDeliveryForVerifiedOrder(params) {
       continue;
     }
     const hasFile = Boolean(
-      prod.blobId || prod.vaultRelativePath && fs5.existsSync(resolveVaultPathSafely(prod.vaultRelativePath))
+      prod.blobId || prod.vaultRelativePath && fs6.existsSync(resolveVaultPathSafely(prod.vaultRelativePath))
     );
     const deliveryCandidate = {
       deliveryId: `DEL-${Date.now().toString(36).toUpperCase()}-${crypto6.randomBytes(2).toString("hex").toUpperCase()}`,
@@ -8150,11 +8616,11 @@ function redeemSignedDownloadToken(token) {
     return { ok: false, statusCode: 404, code: "FILE_MISSING", error: "Digital product file has not been uploaded yet." };
   }
   const absPath = relPath ? resolveVaultPathSafely(relPath) : "";
-  const localExists = Boolean(absPath && fs5.existsSync(absPath));
+  const localExists = Boolean(absPath && fs6.existsSync(absPath));
   if (!localExists && !syncedStoragePath) {
     return { ok: false, statusCode: 404, code: "FILE_MISSING", error: "Stored digital binary missing from private vault." };
   }
-  const fileSizeBytes = localExists ? fs5.statSync(absPath).size : Number(versionSpec?.fileSizeBytes || product.fileSizeBytes || 0);
+  const fileSizeBytes = localExists ? fs6.statSync(absPath).size : Number(versionSpec?.fileSizeBytes || product.fileSizeBytes || 0);
   const now = (/* @__PURE__ */ new Date()).toISOString();
   delivery.downloadsUsed += 1;
   delivery.lastDownloadAt = now;
@@ -8207,7 +8673,7 @@ async function redeemSignedDownloadTokenAtomic(token) {
     return { ok: false, statusCode: 404, code: "FILE_MISSING", error: "Digital product file has not been uploaded yet." };
   }
   const absPath = relPath && isEphemeralTmpAllowed() ? resolveVaultPathSafely(relPath) : "";
-  const localExists = Boolean(absPath && fs5.existsSync(absPath));
+  const localExists = Boolean(absPath && fs6.existsSync(absPath));
   if (!localExists && !blobId && !syncedStoragePath) {
     return { ok: false, statusCode: 404, code: "FILE_MISSING", error: "Stored digital binary missing from durable storage." };
   }
@@ -8229,7 +8695,7 @@ async function redeemSignedDownloadTokenAtomic(token) {
     localDelivery.lastDownloadAt = String(quotaResult.record.lastDownloadAt || (/* @__PURE__ */ new Date()).toISOString());
     localDelivery.updatedAt = localDelivery.lastDownloadAt;
   }
-  const fileSizeBytes = localExists ? fs5.statSync(absPath).size : Number(versionSpec?.fileSizeBytes || product.fileSizeBytes || 0);
+  const fileSizeBytes = localExists ? fs6.statSync(absPath).size : Number(versionSpec?.fileSizeBytes || product.fileSizeBytes || 0);
   recordDownloadEvent({
     deliveryId: delivery.deliveryId,
     orderRef: delivery.orderRef,
@@ -8398,10 +8864,10 @@ function getDigitalHealthSummary() {
 
 // server/subscriptions.ts
 import crypto7 from "node:crypto";
-import fs6 from "node:fs";
-import os5 from "node:os";
-import path6 from "node:path";
-var STORE_FILE2 = path6.join(os5.tmpdir(), "ogs-market-subscriptions-store-v1.json");
+import fs7 from "node:fs";
+import os6 from "node:os";
+import path7 from "node:path";
+var STORE_FILE2 = path7.join(os6.tmpdir(), "ogs-market-subscriptions-store-v1.json");
 var CANONICAL_SUBSCRIPTION_API_KEY_ENV = "SUBSCRIPTION_SUPPLIER_PARTNER_KEY";
 var LEGACY_SUBSCRIPTION_API_KEY_ENVS = [
   "SUBSCRIPTION_SUPPLIER_SANDBOX_KEY",
@@ -8686,8 +9152,8 @@ function seedDefaultProducts(now) {
 function loadStore2() {
   const now = (/* @__PURE__ */ new Date()).toISOString();
   try {
-    if (fs6.existsSync(STORE_FILE2)) {
-      const parsed = JSON.parse(fs6.readFileSync(STORE_FILE2, "utf8"));
+    if (fs7.existsSync(STORE_FILE2)) {
+      const parsed = JSON.parse(fs7.readFileSync(STORE_FILE2, "utf8"));
       if (parsed && Array.isArray(parsed.suppliers) && Array.isArray(parsed.products)) {
         return {
           suppliers: parsed.suppliers,
@@ -8823,7 +9289,7 @@ function saveStore2() {
       console.error("[subscriptions] Refusing ephemeral /tmp write in production because durable Firestore is unavailable.");
       return;
     }
-    fs6.writeFileSync(STORE_FILE2, JSON.stringify(subStore, null, 2), { encoding: "utf8", mode: 384 });
+    fs7.writeFileSync(STORE_FILE2, JSON.stringify(subStore, null, 2), { encoding: "utf8", mode: 384 });
   } catch {
   }
 }
@@ -10560,22 +11026,22 @@ function getSubscriptionHealthSummary() {
 
 // server/customerSecurity.ts
 import crypto9 from "node:crypto";
-import fs8 from "node:fs";
-import os7 from "node:os";
-import path8 from "node:path";
+import fs9 from "node:fs";
+import os8 from "node:os";
+import path9 from "node:path";
 
 // server/adminSecurity.ts
 import crypto8 from "node:crypto";
 
 // server/assistant.ts
-import fs7 from "node:fs";
-import os6 from "node:os";
-import path7 from "node:path";
-var STORE_FILE3 = path7.join(os6.tmpdir(), "ogs-market-phase9-store-v1.json");
+import fs8 from "node:fs";
+import os7 from "node:os";
+import path8 from "node:path";
+var STORE_FILE3 = path8.join(os7.tmpdir(), "ogs-market-phase9-store-v1.json");
 function loadStore3() {
   try {
-    if (fs7.existsSync(STORE_FILE3)) {
-      const parsed = JSON.parse(fs7.readFileSync(STORE_FILE3, "utf8"));
+    if (fs8.existsSync(STORE_FILE3)) {
+      const parsed = JSON.parse(fs8.readFileSync(STORE_FILE3, "utf8"));
       return {
         conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
         tickets: Array.isArray(parsed.tickets) ? parsed.tickets : [],
@@ -10615,7 +11081,7 @@ function saveStore3() {
       console.error("[assistant] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
-    fs7.writeFileSync(STORE_FILE3, JSON.stringify(store, null, 2), "utf8");
+    fs8.writeFileSync(STORE_FILE3, JSON.stringify(store, null, 2), "utf8");
   } catch {
   }
 }
@@ -12431,7 +12897,7 @@ async function checkAdminAuthRateLimitAsync(bucketKey, maxRequests, windowMs) {
 var CUSTOMER_SESSION_COOKIE = "ogs_cust_sid";
 var CUSTOMER_DEVICE_COOKIE = "ogs_cust_device";
 var CUSTOMER_CSRF_HEADER = "x-ogs-cust-csrf";
-var STORE_FILE4 = path8.join(os7.tmpdir(), "ogs-market-customer-security-v1.json");
+var STORE_FILE4 = path9.join(os8.tmpdir(), "ogs-market-customer-security-v1.json");
 var SESSION_IDLE_MS2 = 4 * 60 * 60 * 1e3;
 var SESSION_MAX_MS2 = 24 * 60 * 60 * 1e3;
 var DEVICE_COOKIE_MAX_AGE_SEC = 365 * 24 * 60 * 60;
@@ -12516,8 +12982,8 @@ function defaultStore() {
 }
 function loadStore4() {
   try {
-    if (fs8.existsSync(STORE_FILE4)) {
-      const parsed = JSON.parse(fs8.readFileSync(STORE_FILE4, "utf8"));
+    if (fs9.existsSync(STORE_FILE4)) {
+      const parsed = JSON.parse(fs9.readFileSync(STORE_FILE4, "utf8"));
       if (parsed && parsed.version === 1) {
         return {
           version: 1,
@@ -12558,7 +13024,7 @@ function saveStore4() {
       console.error("[customerSecurity] Refusing ephemeral /tmp write in production because durable Firestore is unavailable.");
       return;
     }
-    fs8.writeFileSync(STORE_FILE4, JSON.stringify(custStore, null, 2), { mode: 384 });
+    fs9.writeFileSync(STORE_FILE4, JSON.stringify(custStore, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -13321,14 +13787,14 @@ var MARKET_COUNTRIES = {
   CAD: "Canada (Historical)",
   GHS: "Ghana (Historical)"
 };
-var EXPENSES_FILE = path9.join(os8.tmpdir(), "ogs-market-expenses-v1.json");
+var EXPENSES_FILE = path10.join(os9.tmpdir(), "ogs-market-expenses-v1.json");
 var FX_CACHE_TTL_MS = 6 * 60 * 60 * 1e3;
 var cachedFxSnapshot = null;
 var expenseStore = loadExpenseStore();
 function loadExpenseStore() {
   try {
-    if (fs9.existsSync(EXPENSES_FILE)) {
-      const parsed = JSON.parse(fs9.readFileSync(EXPENSES_FILE, "utf8"));
+    if (fs10.existsSync(EXPENSES_FILE)) {
+      const parsed = JSON.parse(fs10.readFileSync(EXPENSES_FILE, "utf8"));
       return {
         expenses: Array.isArray(parsed.expenses) ? parsed.expenses : []
       };
@@ -13352,7 +13818,7 @@ function saveExpenseStore() {
       console.error("[analytics] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
-    fs9.writeFileSync(EXPENSES_FILE, JSON.stringify(expenseStore, null, 2), { mode: 384 });
+    fs10.writeFileSync(EXPENSES_FILE, JSON.stringify(expenseStore, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -14423,10 +14889,10 @@ ${xrefOffset}
 
 // server/marketing.ts
 import crypto11 from "node:crypto";
-import fs10 from "node:fs";
-import os9 from "node:os";
-import path10 from "node:path";
-var STORE_FILE5 = path10.join(os9.tmpdir(), "ogs-market-marketing-v1.json");
+import fs11 from "node:fs";
+import os10 from "node:os";
+import path11 from "node:path";
+var STORE_FILE5 = path11.join(os10.tmpdir(), "ogs-market-marketing-v1.json");
 var CONSENT_VERSION = "2026-12-v1";
 var REFERRAL_REWARD_USD = 5;
 var MAX_EVENTS_STORED = 5e3;
@@ -14550,8 +15016,8 @@ function defaultStore2() {
 }
 function loadStore5() {
   try {
-    if (fs10.existsSync(STORE_FILE5)) {
-      const parsed = JSON.parse(fs10.readFileSync(STORE_FILE5, "utf8"));
+    if (fs11.existsSync(STORE_FILE5)) {
+      const parsed = JSON.parse(fs11.readFileSync(STORE_FILE5, "utf8"));
       const base = defaultStore2();
       return {
         campaigns: Array.isArray(parsed.campaigns) ? parsed.campaigns : base.campaigns,
@@ -14588,7 +15054,7 @@ function saveStore5() {
       console.error("[marketing] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
-    fs10.writeFileSync(STORE_FILE5, JSON.stringify(store2, null, 2), { mode: 384 });
+    fs11.writeFileSync(STORE_FILE5, JSON.stringify(store2, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -15419,10 +15885,10 @@ ${urlsXml}
 
 // server/automation.ts
 import crypto12 from "node:crypto";
-import fs11 from "node:fs";
-import os10 from "node:os";
-import path11 from "node:path";
-var STORE_FILE6 = path11.join(os10.tmpdir(), "ogs-market-automation-v1.json");
+import fs12 from "node:fs";
+import os11 from "node:os";
+import path12 from "node:path";
+var STORE_FILE6 = path12.join(os11.tmpdir(), "ogs-market-automation-v1.json");
 var MAX_EXECUTIONS = 400;
 var MAX_FAILURE_ITEMS = 150;
 var IDEMPOTENCY_WINDOW_MS = 10 * 60 * 1e3;
@@ -15699,8 +16165,8 @@ function defaultWorkflows() {
 }
 function loadStore6() {
   try {
-    if (fs11.existsSync(STORE_FILE6)) {
-      const parsed = JSON.parse(fs11.readFileSync(STORE_FILE6, "utf8"));
+    if (fs12.existsSync(STORE_FILE6)) {
+      const parsed = JSON.parse(fs12.readFileSync(STORE_FILE6, "utf8"));
       return {
         workflows: Array.isArray(parsed.workflows) && parsed.workflows.length > 0 ? parsed.workflows : defaultWorkflows(),
         executions: Array.isArray(parsed.executions) ? parsed.executions : [],
@@ -15746,7 +16212,7 @@ function saveStore6() {
       console.error("[automation] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
-    fs11.writeFileSync(STORE_FILE6, JSON.stringify(store3, null, 2), { mode: 384 });
+    fs12.writeFileSync(STORE_FILE6, JSON.stringify(store3, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -16345,10 +16811,10 @@ function startAutomationScheduler() {
 
 // server/experience.ts
 import crypto13 from "node:crypto";
-import fs12 from "node:fs";
-import os11 from "node:os";
-import path12 from "node:path";
-var STORE_FILE7 = path12.join(os11.tmpdir(), "ogs-market-experience-v1.json");
+import fs13 from "node:fs";
+import os12 from "node:os";
+import path13 from "node:path";
+var STORE_FILE7 = path13.join(os12.tmpdir(), "ogs-market-experience-v1.json");
 var LOYALTY_RULES = {
   pointsPerUsd: 10,
   pointsPerDollarDiscount: 100,
@@ -16364,8 +16830,8 @@ var LOYALTY_RULES = {
 };
 function loadStore7() {
   try {
-    if (fs12.existsSync(STORE_FILE7)) {
-      const parsed = JSON.parse(fs12.readFileSync(STORE_FILE7, "utf8"));
+    if (fs13.existsSync(STORE_FILE7)) {
+      const parsed = JSON.parse(fs13.readFileSync(STORE_FILE7, "utf8"));
       return {
         loyaltyTransactions: Array.isArray(parsed.loyaltyTransactions) ? parsed.loyaltyTransactions : [],
         rewardCodes: Array.isArray(parsed.rewardCodes) ? parsed.rewardCodes : [],
@@ -16406,7 +16872,7 @@ function saveStore7() {
       console.error("[experience] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
-    fs12.writeFileSync(STORE_FILE7, JSON.stringify(store4, null, 2), { mode: 384 });
+    fs13.writeFileSync(STORE_FILE7, JSON.stringify(store4, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -16722,10 +17188,10 @@ function answerProductQuestion(params) {
 
 // server/international.ts
 import crypto14 from "node:crypto";
-import fs13 from "node:fs";
-import os12 from "node:os";
-import path13 from "node:path";
-var STORE_FILE8 = path13.join(os12.tmpdir(), "ogs-market-international-v1.json");
+import fs14 from "node:fs";
+import os13 from "node:os";
+import path14 from "node:path";
+var STORE_FILE8 = path14.join(os13.tmpdir(), "ogs-market-international-v1.json");
 var VALID_MARKET_CODES = ["NG", "UK", "US"];
 var VALID_CURRENCIES3 = ["NGN", "GBP", "USD"];
 var CURRENCY_TO_MARKET2 = {
@@ -16941,8 +17407,8 @@ function defaultStore3() {
 }
 function loadStore8() {
   try {
-    if (fs13.existsSync(STORE_FILE8)) {
-      const parsed = JSON.parse(fs13.readFileSync(STORE_FILE8, "utf8"));
+    if (fs14.existsSync(STORE_FILE8)) {
+      const parsed = JSON.parse(fs14.readFileSync(STORE_FILE8, "utf8"));
       const fallback = defaultStore3();
       const mergedMarkets = { ...fallback.markets };
       if (parsed.markets && typeof parsed.markets === "object") {
@@ -16995,7 +17461,7 @@ function saveStore8() {
       console.error("[international] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
-    fs13.writeFileSync(STORE_FILE8, JSON.stringify(store5, null, 2), { mode: 384 });
+    fs14.writeFileSync(STORE_FILE8, JSON.stringify(store5, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -17673,10 +18139,10 @@ async function getAdminInternationalOverview() {
 
 // server/governance.ts
 import crypto15 from "node:crypto";
-import fs14 from "node:fs";
-import os13 from "node:os";
-import path14 from "node:path";
-var STORE_FILE9 = path14.join(os13.tmpdir(), "ogs-market-governance-v1.json");
+import fs15 from "node:fs";
+import os14 from "node:os";
+import path15 from "node:path";
+var STORE_FILE9 = path15.join(os14.tmpdir(), "ogs-market-governance-v1.json");
 var GENESIS_HASH = "0".repeat(64);
 function maskEmail4(email) {
   const clean = String(email || "").trim();
@@ -17925,8 +18391,8 @@ function defaultStore4() {
 }
 function loadStore9() {
   try {
-    if (fs14.existsSync(STORE_FILE9)) {
-      const parsed = JSON.parse(fs14.readFileSync(STORE_FILE9, "utf8"));
+    if (fs15.existsSync(STORE_FILE9)) {
+      const parsed = JSON.parse(fs15.readFileSync(STORE_FILE9, "utf8"));
       const fallback = defaultStore4();
       return {
         brand: parsed.brand ? { ...fallback.brand, ...parsed.brand } : fallback.brand,
@@ -17960,7 +18426,7 @@ function saveStore9() {
       console.error("[governance] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
-    fs14.writeFileSync(STORE_FILE9, JSON.stringify(store6, null, 2), { mode: 384 });
+    fs15.writeFileSync(STORE_FILE9, JSON.stringify(store6, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -18292,9 +18758,9 @@ function getGovernanceOverview() {
 }
 
 // server/infrastructure.ts
-import fs15 from "node:fs";
-import os14 from "node:os";
-import path15 from "node:path";
+import fs16 from "node:fs";
+import os15 from "node:os";
+import path16 from "node:path";
 import zlib from "node:zlib";
 var MAX_LATENCY_SAMPLES = 600;
 var startedAtMs = Date.now();
@@ -18453,12 +18919,12 @@ function updateUsageThresholds(patch) {
   return { ...thresholds };
 }
 function inspectTmpLedgers() {
-  const tmp = os14.tmpdir();
+  const tmp = os15.tmpdir();
   try {
-    const files = fs15.readdirSync(tmp).filter((f) => f.startsWith("ogs-market") && f.endsWith(".json"));
+    const files = fs16.readdirSync(tmp).filter((f) => f.startsWith("ogs-market") && f.endsWith(".json"));
     let totalBytes = 0;
     const items = files.map((f) => {
-      const stat = fs15.statSync(path15.join(tmp, f));
+      const stat = fs16.statSync(path16.join(tmp, f));
       totalBytes += stat.size;
       return { file: f, bytes: stat.size, modifiedAt: stat.mtime.toISOString() };
     });
@@ -18469,7 +18935,7 @@ function inspectTmpLedgers() {
 }
 function inspectDeploymentFiles() {
   const cwd = process.cwd();
-  const exists = (rel) => fs15.existsSync(path15.join(cwd, rel));
+  const exists = (rel) => fs16.existsSync(path16.join(cwd, rel));
   return {
     hasFirestoreRules: exists("firestore.rules"),
     hasStorageRules: exists("storage.rules"),
@@ -18561,11 +19027,11 @@ function getInfrastructureOverview() {
 }
 
 // server/pricing.ts
-import fs16 from "node:fs";
-import os15 from "node:os";
-import path16 from "node:path";
+import fs17 from "node:fs";
+import os16 from "node:os";
+import path17 from "node:path";
 var ACTIVE_CHECKOUT_CURRENCIES = ["NGN", "USD", "GBP"];
-var PRICING_FILE = path16.join(os15.tmpdir(), "ogs-market-currency-pricing-v1.json");
+var PRICING_FILE = path17.join(os16.tmpdir(), "ogs-market-currency-pricing-v1.json");
 function seedProductPrices() {
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const make = (productId, title, division, NGN, USD, GBP) => ({
@@ -18603,8 +19069,8 @@ function seedProductPrices() {
 function loadStore10() {
   const seeds = seedProductPrices();
   try {
-    if (fs16.existsSync(PRICING_FILE)) {
-      const parsed = JSON.parse(fs16.readFileSync(PRICING_FILE, "utf8"));
+    if (fs17.existsSync(PRICING_FILE)) {
+      const parsed = JSON.parse(fs17.readFileSync(PRICING_FILE, "utf8"));
       if (parsed && parsed.products && typeof parsed.products === "object") {
         const merged = { ...seeds };
         for (const [id, rec] of Object.entries(parsed.products)) {
@@ -18655,7 +19121,7 @@ function saveStore10() {
       console.error("[pricing] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
-    fs16.writeFileSync(PRICING_FILE, JSON.stringify(pricingStore, null, 2), { mode: 384 });
+    fs17.writeFileSync(PRICING_FILE, JSON.stringify(pricingStore, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -18914,10 +19380,10 @@ async function computeAuthoritativeOrderPriceAsync(params) {
 
 // server/fraudRisk.ts
 import crypto16 from "node:crypto";
-import fs17 from "node:fs";
-import os16 from "node:os";
-import path17 from "node:path";
-var STORE_FILE10 = path17.join(os16.tmpdir(), "ogs-market-fraud-risk-v1.json");
+import fs18 from "node:fs";
+import os17 from "node:os";
+import path18 from "node:path";
+var STORE_FILE10 = path18.join(os17.tmpdir(), "ogs-market-fraud-risk-v1.json");
 function maskEmail5(email) {
   const clean = String(email || "").trim();
   const at = clean.indexOf("@");
@@ -18942,8 +19408,8 @@ function defaultStore5() {
 }
 function loadStore11() {
   try {
-    if (fs17.existsSync(STORE_FILE10)) {
-      const parsed = JSON.parse(fs17.readFileSync(STORE_FILE10, "utf8"));
+    if (fs18.existsSync(STORE_FILE10)) {
+      const parsed = JSON.parse(fs18.readFileSync(STORE_FILE10, "utf8"));
       const fb = defaultStore5();
       return {
         cases: Array.isArray(parsed.cases) ? parsed.cases : [],
@@ -18975,7 +19441,7 @@ function saveStore11() {
       console.error("[fraudRisk] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
-    fs17.writeFileSync(STORE_FILE10, JSON.stringify(store7, null, 2), { mode: 384 });
+    fs18.writeFileSync(STORE_FILE10, JSON.stringify(store7, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -19253,10 +19719,10 @@ function getFraudRiskOverview() {
 
 // server/commandCentre.ts
 import crypto17 from "node:crypto";
-import fs18 from "node:fs";
-import os17 from "node:os";
-import path18 from "node:path";
-var STORE_FILE11 = path18.join(os17.tmpdir(), "ogs-market-command-centre-v1.json");
+import fs19 from "node:fs";
+import os18 from "node:os";
+import path19 from "node:path";
+var STORE_FILE11 = path19.join(os18.tmpdir(), "ogs-market-command-centre-v1.json");
 var DEFAULT_WIDGETS = [
   { id: "kpis", label: "Core Business KPIs", visible: true, order: 0 },
   { id: "operations_alerts", label: "Critical Alerts & Events", visible: true, order: 1 },
@@ -19288,8 +19754,8 @@ function defaultStore6() {
 }
 function loadStore12() {
   try {
-    if (fs18.existsSync(STORE_FILE11)) {
-      const parsed = JSON.parse(fs18.readFileSync(STORE_FILE11, "utf8"));
+    if (fs19.existsSync(STORE_FILE11)) {
+      const parsed = JSON.parse(fs19.readFileSync(STORE_FILE11, "utf8"));
       const fb = defaultStore6();
       return {
         widgets: Array.isArray(parsed.widgets) && parsed.widgets.length > 0 ? parsed.widgets : fb.widgets,
@@ -19327,7 +19793,7 @@ function saveStore12() {
       console.error("[commandCentre] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
-    fs18.writeFileSync(STORE_FILE11, JSON.stringify(store8, null, 2), { mode: 384 });
+    fs19.writeFileSync(STORE_FILE11, JSON.stringify(store8, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -19920,8 +20386,8 @@ async function answerOwnerAssistantQuery(params) {
     facts.push(`Active subscriptions: ${ov.kpis.activeSubscriptionsCount}.`);
     facts.push(`Failed subscription activations: ${failedSubs.length}.`);
     facts.push(`Upcoming renewals (<=14d): ${ov.upcomingRenewals.length}.`);
-    for (const fs25 of failedSubs.slice(0, 4)) {
-      evidence.push({ label: fs25.orderRef, value: `${fs25.productTitle} \u2014 ${fs25.status}`, timestamp: fs25.updatedAt || ov.generatedAt });
+    for (const fs26 of failedSubs.slice(0, 4)) {
+      evidence.push({ label: fs26.orderRef, value: `${fs26.productTitle} \u2014 ${fs26.status}`, timestamp: fs26.updatedAt || ov.generatedAt });
     }
   } else if (/\b(payment fail|failed payment|failed transaction|declin)\b/.test(lower)) {
     const failedTxs = pay.transactions.filter((t) => t.status === "failed");
@@ -20153,10 +20619,10 @@ function markAllOwnerNotificationsRead(adminEmail) {
 
 // server/supportCrm.ts
 import crypto18 from "node:crypto";
-import fs19 from "node:fs";
-import os18 from "node:os";
-import path19 from "node:path";
-var STORE_FILE12 = path19.join(os18.tmpdir(), "ogs-market-support-crm-v1.json");
+import fs20 from "node:fs";
+import os19 from "node:os";
+import path20 from "node:path";
+var STORE_FILE12 = path20.join(os19.tmpdir(), "ogs-market-support-crm-v1.json");
 function isUsableSecret2(v) {
   const s = (v || "").trim();
   return Boolean(s && !s.startsWith("MY_") && s.length >= 8);
@@ -20292,8 +20758,8 @@ function defaultStore7() {
 }
 function loadStore13() {
   try {
-    if (fs19.existsSync(STORE_FILE12)) {
-      const parsed = JSON.parse(fs19.readFileSync(STORE_FILE12, "utf8"));
+    if (fs20.existsSync(STORE_FILE12)) {
+      const parsed = JSON.parse(fs20.readFileSync(STORE_FILE12, "utf8"));
       const fb = defaultStore7();
       return {
         threads: Array.isArray(parsed.threads) ? parsed.threads : [],
@@ -20326,7 +20792,7 @@ function saveStore13() {
       console.error("[supportCrm] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
-    fs19.writeFileSync(STORE_FILE12, JSON.stringify(store9, null, 2), { mode: 384 });
+    fs20.writeFileSync(STORE_FILE12, JSON.stringify(store9, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -21032,10 +21498,10 @@ ${JSON.stringify(kbMatches.map((k) => ({ title: k.title, answer: k.answer })))}`
 
 // server/productIntelligence.ts
 import crypto19 from "node:crypto";
-import fs20 from "node:fs";
-import os19 from "node:os";
-import path20 from "node:path";
-var STORE_FILE13 = path20.join(os19.tmpdir(), "ogs-market-product-intel-v1.json");
+import fs21 from "node:fs";
+import os20 from "node:os";
+import path21 from "node:path";
+var STORE_FILE13 = path21.join(os20.tmpdir(), "ogs-market-product-intel-v1.json");
 var SUPPORTED_MARKETS = ["NG", "UK", "US"];
 var KNOWN_TAXONOMY = {
   physical: [
@@ -21096,8 +21562,8 @@ function defaultStore8() {
 var store10 = loadStore14();
 function loadStore14() {
   try {
-    if (fs20.existsSync(STORE_FILE13)) {
-      const raw = JSON.parse(fs20.readFileSync(STORE_FILE13, "utf8"));
+    if (fs21.existsSync(STORE_FILE13)) {
+      const raw = JSON.parse(fs21.readFileSync(STORE_FILE13, "utf8"));
       if (raw && raw.version === 1 && Array.isArray(raw.products)) {
         return {
           version: 1,
@@ -21130,8 +21596,8 @@ function saveStore14() {
       return;
     }
     const tmp = `${STORE_FILE13}.${process.pid}.tmp`;
-    fs20.writeFileSync(tmp, JSON.stringify(store10, null, 2), { mode: 384 });
-    fs20.renameSync(tmp, STORE_FILE13);
+    fs21.writeFileSync(tmp, JSON.stringify(store10, null, 2), { mode: 384 });
+    fs21.renameSync(tmp, STORE_FILE13);
   } catch (err) {
     console.error("ProductIntel store save failed:", err instanceof Error ? err.message : err);
   }
@@ -21201,7 +21667,7 @@ function validateMediaAssetInput(input) {
   if (sizeBytes !== void 0 && (sizeBytes <= 0 || sizeBytes > MAX_MEDIA_BYTES)) {
     return { ok: false, error: `Image size must be between 1 byte and ${MAX_MEDIA_BYTES / (1024 * 1024)} MB.` };
   }
-  const ext = path20.extname(lowerPath);
+  const ext = path21.extname(lowerPath);
   const hintParts = [];
   if (ext && !ALLOWED_IMAGE_EXT.has(ext) && !rawUrl.startsWith("data:") && !rawUrl.includes("lh3.googleusercontent.com")) {
     hintParts.push("Consider converting to WebP/AVIF for faster storefront loading.");
@@ -22608,10 +23074,10 @@ function deleteTestOrDraftProduct(productId, actorEmail) {
 
 // server/pushNotifications.ts
 import crypto20 from "node:crypto";
-import fs21 from "node:fs";
-import os20 from "node:os";
-import path21 from "node:path";
-var STORE_FILE14 = path21.join(os20.tmpdir(), "ogs-market-push-v1.json");
+import fs22 from "node:fs";
+import os21 from "node:os";
+import path22 from "node:path";
+var STORE_FILE14 = path22.join(os21.tmpdir(), "ogs-market-push-v1.json");
 var DEFAULT_PUSH_PREFERENCES = {
   orders: true,
   payments: true,
@@ -22654,8 +23120,8 @@ function encryptEndpoint(endpoint) {
 }
 function loadStore15() {
   try {
-    if (fs21.existsSync(STORE_FILE14)) {
-      const parsed = JSON.parse(fs21.readFileSync(STORE_FILE14, "utf8"));
+    if (fs22.existsSync(STORE_FILE14)) {
+      const parsed = JSON.parse(fs22.readFileSync(STORE_FILE14, "utf8"));
       if (parsed && parsed.version === 1 && Array.isArray(parsed.subscriptions)) {
         return {
           version: 1,
@@ -22689,8 +23155,8 @@ function saveStore15() {
       return;
     }
     const tmp = `${STORE_FILE14}.${process.pid}.tmp`;
-    fs21.writeFileSync(tmp, JSON.stringify(store11, null, 2), { mode: 384 });
-    fs21.renameSync(tmp, STORE_FILE14);
+    fs22.writeFileSync(tmp, JSON.stringify(store11, null, 2), { mode: 384 });
+    fs22.renameSync(tmp, STORE_FILE14);
   } catch (err) {
     console.error("Push store save error:", err instanceof Error ? err.message : err);
   }
@@ -22851,10 +23317,10 @@ function getAdminPushOverview() {
 }
 
 // server/launchReadiness.ts
-import fs22 from "node:fs";
-import os21 from "node:os";
-import path22 from "node:path";
-var STORE_FILE15 = path22.join(os21.tmpdir(), "ogs-market-launch-control-v1.json");
+import fs23 from "node:fs";
+import os22 from "node:os";
+import path23 from "node:path";
+var STORE_FILE15 = path23.join(os22.tmpdir(), "ogs-market-launch-control-v1.json");
 function defaultState() {
   return {
     mode: "restricted_beta",
@@ -22874,8 +23340,8 @@ function defaultState() {
 }
 function loadState() {
   try {
-    if (fs22.existsSync(STORE_FILE15)) {
-      const parsed = JSON.parse(fs22.readFileSync(STORE_FILE15, "utf8"));
+    if (fs23.existsSync(STORE_FILE15)) {
+      const parsed = JSON.parse(fs23.readFileSync(STORE_FILE15, "utf8"));
       const fb = defaultState();
       const validModes = ["admin_only", "restricted_beta", "limited_public", "full_public"];
       const mode = parsed.mode && validModes.includes(parsed.mode) ? parsed.mode : fb.mode;
@@ -22915,7 +23381,7 @@ function saveState() {
       console.error("[launchReadiness] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
-    fs22.writeFileSync(STORE_FILE15, JSON.stringify(launchState, null, 2), { mode: 384 });
+    fs23.writeFileSync(STORE_FILE15, JSON.stringify(launchState, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -23183,10 +23649,10 @@ function getProductionReadinessOverview() {
 
 // server/betaLaunch.ts
 import crypto21 from "node:crypto";
-import fs23 from "node:fs";
-import os22 from "node:os";
-import path23 from "node:path";
-var STORE_FILE16 = path23.join(os22.tmpdir(), "ogs-market-beta-store-v1.json");
+import fs24 from "node:fs";
+import os23 from "node:os";
+import path24 from "node:path";
+var STORE_FILE16 = path24.join(os23.tmpdir(), "ogs-market-beta-store-v1.json");
 function defaultStore9() {
   return {
     config: {
@@ -23206,8 +23672,8 @@ function defaultStore9() {
 }
 function loadStore16() {
   try {
-    if (fs23.existsSync(STORE_FILE16)) {
-      const parsed = JSON.parse(fs23.readFileSync(STORE_FILE16, "utf8"));
+    if (fs24.existsSync(STORE_FILE16)) {
+      const parsed = JSON.parse(fs24.readFileSync(STORE_FILE16, "utf8"));
       const fb = defaultStore9();
       return {
         config: parsed.config ? { ...fb.config, ...parsed.config } : fb.config,
@@ -23241,7 +23707,7 @@ function saveStore16() {
       console.error("[betaLaunch] Refusing ephemeral /tmp write in production because durable Firestore is not ready.");
       return;
     }
-    fs23.writeFileSync(STORE_FILE16, JSON.stringify(store12, null, 2), { mode: 384 });
+    fs24.writeFileSync(STORE_FILE16, JSON.stringify(store12, null, 2), { mode: 384 });
   } catch {
   }
 }
@@ -24298,21 +24764,21 @@ async function processQueuedJobAtomically(params) {
 }
 
 // server.ts
-var __filename2 = typeof import.meta !== "undefined" && import.meta.url ? fileURLToPath2(import.meta.url) : path24.resolve(process.cwd(), "server.ts");
-var __dirname2 = path24.dirname(__filename2);
+var __filename2 = typeof import.meta !== "undefined" && import.meta.url ? fileURLToPath2(import.meta.url) : path25.resolve(process.cwd(), "server.ts");
+var __dirname2 = path25.dirname(__filename2);
 var PORT = Number(process.env.PORT || 3e3);
 var isProduction = process.env.NODE_ENV === "production";
 var DEFAULT_SUPER_ADMIN_EMAIL = "olamidegraphicstudio@gmail.com";
 var SUPER_ADMIN_EMAIL = ((process.env.SUPER_ADMIN_EMAIL || "").trim() || DEFAULT_SUPER_ADMIN_EMAIL).toLowerCase();
 function loadFirebaseProjectId() {
   const candidates = [
-    path24.resolve(__dirname2, "firebase-applet-config.json"),
-    path24.resolve(process.cwd(), "firebase-applet-config.json")
+    path25.resolve(__dirname2, "firebase-applet-config.json"),
+    path25.resolve(process.cwd(), "firebase-applet-config.json")
   ];
   for (const cfgPath of candidates) {
     try {
-      if (!fs24.existsSync(cfgPath)) continue;
-      const raw = fs24.readFileSync(cfgPath, "utf8");
+      if (!fs25.existsSync(cfgPath)) continue;
+      const raw = fs25.readFileSync(cfgPath, "utf8");
       const parsed = JSON.parse(raw);
       if (parsed.projectId && parsed.projectId !== "remixed-project-id") {
         return parsed.projectId;
@@ -25716,9 +26182,32 @@ ${summaryContext || "None"}`,
   });
   app2.post("/api/shipping/quote", async (req, res) => {
     const body = req.body || {};
+    const explicitDest = body.destinationCountry ? normalizeShippingCountryCode(body.destinationCountry) : null;
+    if (body.destinationCountry && !explicitDest) {
+      res.status(400).json({
+        available: false,
+        reason: "Unsupported destination country. Supported: NG, CA, US, GB, GH."
+      });
+      return;
+    }
     const countryCode = body.countryCode || "USD";
     if (!["USD", "NGN", "GBP"].includes(countryCode)) {
-      res.status(400).json({ available: false, reason: "Unsupported destination country/currency code. Supported: NGN, USD, GBP." });
+      res.status(400).json({ available: false, reason: "Unsupported checkout currency code. Supported: NGN, USD, GBP." });
+      return;
+    }
+    if (explicitDest === "CA" || explicitDest === "GH") {
+      const meta = TARGET_SHIPPING_COUNTRIES[explicitDest];
+      res.json({
+        available: false,
+        marketCode: explicitDest,
+        destinationCountry: meta.name,
+        methods: [],
+        restrictions: [],
+        supplierNames: [],
+        canRetry: true,
+        reason: `Shipping quotation unavailable for ${meta.name} (${explicitDest}). No verified carrier or supplier rate is configured yet \u2014 no estimated fee will be added.`,
+        containsSandboxEstimate: false
+      });
       return;
     }
     const items = Array.isArray(body.items) ? body.items : [];
@@ -25741,8 +26230,10 @@ ${summaryContext || "None"}`,
         res.status(403).json({ error: "Forbidden: You can only view tracking for your own orders." });
         return;
       }
-      const trackingPayload = isSuperAdmin ? central : {
+      const safeTrackingUrl = sanitizeExternalTrackingUrl(central.trackingUrl);
+      const trackingPayload = isSuperAdmin ? { ...central, trackingUrl: safeTrackingUrl } : {
         ...central,
+        trackingUrl: safeTrackingUrl,
         supplierId: void 0,
         items: Array.isArray(central.items) ? central.items.map(({ supplierId: _s, supplierProductId: _sp, ...item }) => item) : []
       };
@@ -25829,6 +26320,69 @@ ${summaryContext || "None"}`,
     res.json({
       ...outcome,
       eligibility: outcome.record ? getOrderEligibilityFlags(outcome.record.trackingStage) : void 0
+    });
+  });
+  app2.post("/api/orders/:orderRef/track-ship24", async (req, res) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const rl = checkRateLimit(`ship24_track:${ip}`, 15, 10 * 60 * 1e3);
+    if (!rl.allowed) {
+      res.status(429).json({ ok: false, error: "Too many Ship24 tracking requests. Please wait a few minutes." });
+      return;
+    }
+    const orderRef = String(req.params.orderRef || "").trim();
+    const central = getCentralOrderTracking(orderRef);
+    if (!central) {
+      res.status(404).json({ ok: false, error: `No tracking record found for ${orderRef}.` });
+      return;
+    }
+    const decoded = await resolveOptionalUser(req);
+    const body = req.body || {};
+    const bodyEmail = String(body.email || "").trim().toLowerCase();
+    const isSuperAdmin = decoded ? await isElevatedSuperAdminRequest(req, decoded) : false;
+    const ownsAuthed = decoded ? central.userId === decoded.uid || Boolean(decoded.email_verified) && Boolean(decoded.email) && central.customerEmail.toLowerCase() === decoded.email.toLowerCase() : false;
+    const verifiedGuest = Boolean(bodyEmail) && verifyGuestOrderTracking({ orderRef, email: bodyEmail }).ok;
+    if (!isSuperAdmin && !ownsAuthed && !verifiedGuest) {
+      res.status(403).json({ ok: false, error: "Forbidden: Verify order ownership to access parcel tracking." });
+      return;
+    }
+    const targetTrackingNumber = String(central.trackingNumber || body.trackingNumber || "").trim();
+    if (!targetTrackingNumber) {
+      res.json({
+        ok: false,
+        status: "not_found",
+        provider: "ship24",
+        cached: false,
+        events: [],
+        message: "Tracking number is pending from supplier/carrier. No fabricated tracking events generated.",
+        checkedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+      return;
+    }
+    const result = await trackParcelWithShip24({
+      trackingNumber: targetTrackingNumber,
+      destinationCountry: central.marketCode
+    });
+    res.json(result);
+  });
+  app2.get("/api/admin/shipping/providers-status", requireVerifiedAdmin, (_req, res) => {
+    res.json({
+      ok: true,
+      dhl: {
+        id: "dhl",
+        configured: Boolean((process.env.DHL_API_KEY || "").trim()),
+        optional: true,
+        status: (process.env.DHL_API_KEY || "").trim() ? "live_connected" : "awaiting_api_credentials"
+      },
+      ups: {
+        id: "ups",
+        configured: Boolean((process.env.UPS_API_KEY || "").trim()),
+        optional: true,
+        status: (process.env.UPS_API_KEY || "").trim() ? "live_connected" : "awaiting_api_credentials"
+      },
+      fedex: getFedExIntegrationStatus(),
+      ship24: getShip24IntegrationStatus(),
+      cjdropshipping: getCjDropshippingIntegrationStatus(),
+      targetCountries: Object.values(TARGET_SHIPPING_COUNTRIES)
     });
   });
   app2.get("/api/orders/:orderRef/requests", async (req, res) => {
@@ -26719,9 +27273,9 @@ ${summaryContext || "None"}`,
     res.setHeader("Content-Disposition", `attachment; filename="${safeDownloadName}"`);
     res.setHeader("Cache-Control", "no-store, private, max-age=0");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    if (outcome.filePath && fs24.existsSync(outcome.filePath)) {
+    if (outcome.filePath && fs25.existsSync(outcome.filePath)) {
       res.setHeader("Content-Length", String(outcome.fileSizeBytes));
-      fs24.createReadStream(outcome.filePath).pipe(res);
+      fs25.createReadStream(outcome.filePath).pipe(res);
       return;
     }
     const storageBuffer = await fetchPrivateDigitalStorageBuffer(outcome.blobId || outcome.storagePath);
@@ -30356,11 +30910,11 @@ async function startServer() {
       }
     });
   } else {
-    const distPath = path24.resolve(__dirname2, "dist");
-    if (fs24.existsSync(distPath)) {
+    const distPath = path25.resolve(__dirname2, "dist");
+    if (fs25.existsSync(distPath)) {
       serverApp.use(express.static(distPath));
       serverApp.get("*", (_req, res) => {
-        res.sendFile(path24.join(distPath, "index.html"));
+        res.sendFile(path25.join(distPath, "index.html"));
       });
     }
   }
@@ -30392,7 +30946,7 @@ async function startServer() {
 var isServerlessRuntime = Boolean(
   process.env.VERCEL || process.env.VERCEL_ENV || process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
 );
-var isDirectEntrypoint = !isServerlessRuntime && Boolean(process.argv[1]) && path24.resolve(process.argv[1]) === path24.resolve(__filename2);
+var isDirectEntrypoint = !isServerlessRuntime && Boolean(process.argv[1]) && path25.resolve(process.argv[1]) === path25.resolve(__filename2);
 if (isDirectEntrypoint) {
   startServer().catch((err) => {
     console.error("Fatal error starting OGS Market server:", err);

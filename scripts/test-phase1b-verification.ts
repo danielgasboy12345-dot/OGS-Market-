@@ -286,7 +286,8 @@ async function main() {
   // B3: Live HTTP checks against actual Express API routes
   await check("B3", "Live HTTP APIs (/api/catalog/subscriptions, unified-products, smart-search, compare) expose zero private keys", async () => {
     const port = 3198;
-    const child = spawn("npx", ["tsx", "server.ts"], {
+    const tsxCli = path.resolve("node_modules", "tsx", "dist", "cli.mjs");
+    const child = spawn(process.execPath, [tsxCli, "server.ts"], {
       env: { ...process.env, PORT: String(port) },
       stdio: "ignore",
     });

@@ -135,7 +135,8 @@ async function main() {
 
   // C1: CLI refuses --apply without --manifest-out and refuses overwriting existing manifest
   await check("C1", "CLI --apply requires --manifest-out and refuses overwriting existing manifest file", () => {
-    const noManifest = spawnSync("npx", ["tsx", "scripts/migrate-private-costs.ts", "--apply", `--confirm-project=${EXPECTED_PROD_PROJECT_ID}`], {
+    const tsxCli = path.resolve("node_modules", "tsx", "dist", "cli.mjs");
+    const noManifest = spawnSync(process.execPath, [tsxCli, "scripts/migrate-private-costs.ts", "--apply", `--confirm-project=${EXPECTED_PROD_PROJECT_ID}`], {
       encoding: "utf8",
     });
     assert.notEqual(noManifest.status, 0);
@@ -145,9 +146,9 @@ async function main() {
     fs.writeFileSync(tmpFile, "{}", "utf8");
     try {
       const overwriteAttempt = spawnSync(
-        "npx",
+        process.execPath,
         [
-          "tsx",
+          tsxCli,
           "scripts/migrate-private-costs.ts",
           "--apply",
           `--confirm-project=${EXPECTED_PROD_PROJECT_ID}`,
@@ -274,7 +275,8 @@ async function main() {
     assert.ok(serverSrc.includes("supplierProductId: _sp"), "tracking items must strip supplierProductId for customers");
 
     const port = 3197;
-    const child = spawn("npx", ["tsx", "server.ts"], {
+    const tsxCli = path.resolve("node_modules", "tsx", "dist", "cli.mjs");
+    const child = spawn(process.execPath, [tsxCli, "server.ts"], {
       env: { ...process.env, PORT: String(port) },
       stdio: "ignore",
     });

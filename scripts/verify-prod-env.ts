@@ -14,6 +14,7 @@
  *   npx tsx scripts/verify-prod-env.ts --target=production --env-file=.tmp/.env.prod.check --json
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -112,6 +113,28 @@ function isHttpOrHttpsUrl(val: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isLocalhostHost(val: string): boolean {
+  try {
+    const host = new URL(val).hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".local");
+  } catch {
+    return false;
+  }
+}
+
+function isOriginOnly(val: string): boolean {
+  try {
+    const parsed = new URL(val);
+    return (parsed.pathname === "/" || parsed.pathname === "") && !parsed.search && !parsed.hash && !val.endsWith("/");
+  } catch {
+    return false;
+  }
+}
+
+function sha256Hex(val: string): string {
+  return crypto.createHash("sha256").update(val, "utf8").digest("hex");
 }
 
 function normalizeEscapedNewlines(value: string): string {
@@ -666,6 +689,84 @@ export async function verifyEnvironment(
     });
   }
 
+  const digitalFileEncKey = getTrimmed(env, "DIGITAL_FILE_ENCRYPTION_KEY");
+  if (!digitalFileEncKey) {
+    checks.push({
+      id: "DIGITAL_FILE_ENCRYPTION_KEY",
+      envVar: "DIGITAL_FILE_ENCRYPTION_KEY",
+      category: "storage",
+      requiredForProduction: true,
+      status: isProdTarget ? "FAIL" : "WARN",
+      reason: "Not set. Required in production to encrypt digital files (32+ random chars; separate from signing & admin secrets).",
+    });
+  } else if (isPlaceholder(digitalFileEncKey)) {
+    checks.push({
+      id: "DIGITAL_FILE_ENCRYPTION_KEY",
+      envVar: "DIGITAL_FILE_ENCRYPTION_KEY",
+      category: "storage",
+      requiredForProduction: true,
+      status: "FAIL",
+      reason: "DIGITAL_FILE_ENCRYPTION_KEY contains a placeholder value.",
+    });
+  } else if (digitalFileEncKey.length < 32) {
+    checks.push({
+      id: "DIGITAL_FILE_ENCRYPTION_KEY",
+      envVar: "DIGITAL_FILE_ENCRYPTION_KEY",
+      category: "storage",
+      requiredForProduction: true,
+      status: "FAIL",
+      reason: "DIGITAL_FILE_ENCRYPTION_KEY is shorter than the required 32-character minimum.",
+    });
+  } else {
+    checks.push({
+      id: "DIGITAL_FILE_ENCRYPTION_KEY",
+      envVar: "DIGITAL_FILE_ENCRYPTION_KEY",
+      category: "storage",
+      requiredForProduction: true,
+      status: "PASS",
+      reason: "Set and meets dedicated 32+ character requirement.",
+    });
+  }
+
+  const cronSecret = getTrimmed(env, "CRON_SECRET");
+  if (!cronSecret) {
+    checks.push({
+      id: "CRON_SECRET",
+      envVar: "CRON_SECRET",
+      category: "scheduler",
+      requiredForProduction: false,
+      status: isProdTarget ? "WARN" : "OPTIONAL_UNSET",
+      reason: "Not set. /api/cron/run safely fails closed (503) until CRON_SECRET is configured.",
+    });
+  } else if (isPlaceholder(cronSecret) || cronSecret.length < 16) {
+    checks.push({
+      id: "CRON_SECRET",
+      envVar: "CRON_SECRET",
+      category: "scheduler",
+      requiredForProduction: false,
+      status: "FAIL",
+      reason: "CRON_SECRET contains a placeholder or is shorter than the 16-character minimum.",
+    });
+  } else if (cronSecret.length < 32) {
+    checks.push({
+      id: "CRON_SECRET",
+      envVar: "CRON_SECRET",
+      category: "scheduler",
+      requiredForProduction: false,
+      status: "WARN",
+      reason: "CRON_SECRET meets minimum length (16+) but 32+ random characters are recommended.",
+    });
+  } else {
+    checks.push({
+      id: "CRON_SECRET",
+      envVar: "CRON_SECRET",
+      category: "scheduler",
+      requiredForProduction: false,
+      status: "PASS",
+      reason: "Set and meets recommended 32+ character length.",
+    });
+  }
+
   checkOptionalSecret(checks, env, "PUSH_SUB_ENC_KEY", "auth", 16, "Push subscription encryption key");
   checkOptionalSecret(checks, env, "CUSTOMER_PIN_PEPPER", "auth", 16, "Customer PIN pepper");
 
@@ -1017,6 +1118,15 @@ export async function verifyEnvironment(
         status: "FAIL",
         reason: `${urlVar} must be a valid HTTPS URL in production.`,
       });
+    } else if (isProdTarget && isLocalhostHost(val)) {
+      checks.push({
+        id: urlVar,
+        envVar: urlVar,
+        category: "runtime",
+        requiredForProduction: urlVar === "APP_URL",
+        status: "FAIL",
+        reason: `${urlVar} must not point to localhost or a loopback address in production.`,
+      });
     } else if (!isHttpOrHttpsUrl(val)) {
       checks.push({
         id: urlVar,
@@ -1054,6 +1164,8 @@ export async function verifyEnvironment(
       .map((s) => s.trim())
       .filter(Boolean);
     const hasWildcard = origins.includes("*");
+    const hasLocalInProd = isProdTarget && origins.some((o) => isLocalhostHost(o));
+    const hasPathSuffix = origins.some((o) => !isOriginOnly(o));
     const allValid = origins.length > 0 && origins.every((o) => (isProdTarget ? isHttpsUrl(o) : isHttpOrHttpsUrl(o)));
     if (hasWildcard) {
       checks.push({
@@ -1063,6 +1175,15 @@ export async function verifyEnvironment(
         requiredForProduction: true,
         status: "FAIL",
         reason: 'Wildcard "*" is not permitted in ALLOWED_CORS_ORIGINS.',
+      });
+    } else if (hasLocalInProd) {
+      checks.push({
+        id: "ALLOWED_CORS_ORIGINS",
+        envVar: "ALLOWED_CORS_ORIGINS",
+        category: "runtime",
+        requiredForProduction: true,
+        status: "FAIL",
+        reason: "localhost / loopback origins are not permitted in production ALLOWED_CORS_ORIGINS.",
       });
     } else if (!allValid) {
       checks.push({
@@ -1074,6 +1195,15 @@ export async function verifyEnvironment(
         reason: isProdTarget
           ? "One or more CORS origins are invalid or not HTTPS."
           : "One or more CORS origins are not valid URLs.",
+      });
+    } else if (hasPathSuffix) {
+      checks.push({
+        id: "ALLOWED_CORS_ORIGINS",
+        envVar: "ALLOWED_CORS_ORIGINS",
+        category: "runtime",
+        requiredForProduction: true,
+        status: "WARN",
+        reason: "CORS origins should contain scheme + host only (remove trailing slashes, paths, or query strings).",
       });
     } else {
       checks.push({
@@ -1143,9 +1273,36 @@ export async function verifyEnvironment(
   checkOptionalSecret(checks, env, "SUBSCRIPTION_SUPPLIER_PARTNER_KEY", "suppliers", 10, "Subscription supplier partner key");
   checkOptionalSecret(checks, env, "SUBSCRIPTION_WEBHOOK_SECRET", "suppliers", 12, "Subscription webhook secret");
 
-  checkOptionalSecret(checks, env, "DHL_API_KEY", "shipping", 10, "DHL API key");
-  checkOptionalSecret(checks, env, "FEDEX_API_KEY", "shipping", 10, "FedEx API key");
-  checkOptionalSecret(checks, env, "UPS_API_KEY", "shipping", 10, "UPS API key");
+  checkOptionalSecret(checks, env, "CJ_DROPSHIPPING_API_KEY", "shipping", 12, "CJdropshipping API key (optional; primary supplier quotes & tracking)");
+  checkOptionalSecret(checks, env, "SHIP24_API_KEY", "shipping", 12, "Ship24 Tracking API key (optional; DHL/UPS/other tracking, free tier 10/mo)");
+  checkOptionalSecret(checks, env, "FEDEX_API_KEY", "shipping", 10, "FedEx Client ID / API key (optional)");
+  checkOptionalSecret(checks, env, "FEDEX_SECRET_KEY", "shipping", 10, "FedEx Client Secret / Secret key (optional)");
+  checkOptionalSecret(checks, env, "FEDEX_ACCOUNT_NUMBER", "shipping", 6, "FedEx account number (optional, needed for negotiated rates)");
+
+  const fedexKeyVal = getTrimmed(env, "FEDEX_API_KEY");
+  const fedexSecVal = getTrimmed(env, "FEDEX_SECRET_KEY");
+  if ((fedexKeyVal && !fedexSecVal) || (!fedexKeyVal && fedexSecVal)) {
+    checks.push({
+      id: "FEDEX_OAUTH_PAIR",
+      envVar: "FEDEX_API_KEY + FEDEX_SECRET_KEY",
+      category: "shipping",
+      requiredForProduction: false,
+      status: "WARN",
+      reason: "FedEx REST API requires BOTH FEDEX_API_KEY and FEDEX_SECRET_KEY for OAuth 2.0 token exchange (Meter Number is deprecated).",
+    });
+  }
+
+  const fedexEnvRaw = getTrimmed(env, "FEDEX_ENV").toLowerCase();
+  if (fedexEnvRaw && fedexEnvRaw !== "sandbox" && fedexEnvRaw !== "production") {
+    checks.push({
+      id: "FEDEX_ENV",
+      envVar: "FEDEX_ENV",
+      category: "shipping",
+      requiredForProduction: false,
+      status: "FAIL",
+      reason: 'Invalid FEDEX_ENV value; expected "sandbox" or "production".',
+    });
+  }
 
   checkOptionalSecret(checks, env, "RESEND_API_KEY", "email", 10, "Resend API key");
   const emailFrom = getTrimmed(env, "EMAIL_FROM");
@@ -1230,13 +1387,86 @@ export async function verifyEnvironment(
   });
 
   // ---------------------------------------------------------------------------
+  // 5b. Secret Reuse & Accidental Frontend (VITE_*) Exposure Checks
+  // ---------------------------------------------------------------------------
+  const secretVarNames = [
+    "ADMIN_SECURITY_SECRET",
+    "DIGITAL_DOWNLOAD_SIGNING_SECRET",
+    "DIGITAL_FILE_ENCRYPTION_KEY",
+    "CRON_SECRET",
+    "FLW_SECRET_HASH",
+    "FLW_SECRET_KEY",
+    "PAYMENT_SANDBOX_SIGNING_SECRET",
+    "SUBSCRIPTION_WEBHOOK_SECRET",
+    "PUSH_SUB_ENC_KEY",
+    "CUSTOMER_PIN_PEPPER",
+    "SHIP24_API_KEY",
+    "FEDEX_SECRET_KEY",
+    "CJ_DROPSHIPPING_API_KEY",
+  ];
+  const digestOwners = new Map<string, string[]>();
+  for (const name of secretVarNames) {
+    const val = getTrimmed(env, name);
+    if (!val || isPlaceholder(val)) continue;
+    const digest = sha256Hex(val);
+    const owners = digestOwners.get(digest) || [];
+    owners.push(name);
+    digestOwners.set(digest, owners);
+  }
+  const reusedPairs: string[] = [];
+  for (const owners of digestOwners.values()) {
+    if (owners.length > 1) {
+      reusedPairs.push(owners.join(" == "));
+    }
+  }
+  checks.push({
+    id: "SECRET_REUSE_CHECK",
+    envVar: "(cross-secret digest comparison)",
+    category: "auth",
+    requiredForProduction: true,
+    status: reusedPairs.length > 0 ? "FAIL" : "PASS",
+    reason:
+      reusedPairs.length > 0
+        ? `Duplicate secret material detected across: ${reusedPairs.join("; ")}. Use distinct random values for each secret.`
+        : "No reused server secret values detected across encryption, signing, cron, and webhook keys.",
+  });
+
+  const sensitiveVitePattern =
+    /(SECRET|PRIVATE|SERVICE_ACCOUNT|ADMIN_SECURITY|FLW_SECRET|FLW_ENCRYPTION|CRON_SECRET|DIGITAL_FILE_ENCRYPTION|DIGITAL_DOWNLOAD_SIGNING|RESEND_API|VAPID_PRIVATE|WHATSAPP_API|WHATSAPP_APP_SECRET|SUPPLIER_DEFAULT_API|SUBSCRIPTION_SUPPLIER_PARTNER|WEBHOOK_SECRET|PIN_PEPPER|SHIP24_API|FEDEX_SECRET|CJ_DROPSHIPPING)/i;
+  const exposedViteNames: string[] = [];
+  for (const [k, rawV] of Object.entries(env)) {
+    if (!k.startsWith("VITE_")) continue;
+    const v = String(rawV ?? "").trim();
+    if (!v) continue;
+    if (sensitiveVitePattern.test(k)) {
+      exposedViteNames.push(k);
+      continue;
+    }
+    const vDigest = sha256Hex(v);
+    if (digestOwners.has(vDigest)) {
+      exposedViteNames.push(`${k} (matches server secret)`);
+    }
+  }
+  checks.push({
+    id: "VITE_SECRET_EXPOSURE_CHECK",
+    envVar: "VITE_*",
+    category: "auth",
+    requiredForProduction: true,
+    status: exposedViteNames.length > 0 ? "FAIL" : "PASS",
+    reason:
+      exposedViteNames.length > 0
+        ? `Potential server secret exposed to frontend bundle via: ${exposedViteNames.join(", ")}. Remove VITE_ prefix and rotate affected secrets.`
+        : "No server secrets detected under VITE_* frontend-exposed variables.",
+  });
+
+  // ---------------------------------------------------------------------------
   // 6. Storage & Scheduled Jobs (Architecture Notices)
   // ---------------------------------------------------------------------------
   const storageNotice =
-    "No FIREBASE_STORAGE_BUCKET env var is referenced in code; digital downloads currently use ephemeral /tmp storage.";
+    "Digital blobs <= 5 MiB (application safety cap, not a Spark guarantee) use encrypted chunked Firestore (serverDigitalBlobs / serverDigitalBlobChunks) requiring DIGITAL_FILE_ENCRYPTION_KEY; files > 5 MiB remain disabled until approved object storage is configured.";
   checks.push({
     id: "STORAGE_ARCHITECTURE_NOTICE",
-    envVar: "(none — Firebase Storage not wired)",
+    envVar: "(architecture — encrypted Firestore blobs <= 5 MiB)",
     category: "storage",
     requiredForProduction: false,
     status: "NOT VERIFIED",
@@ -1244,10 +1474,10 @@ export async function verifyEnvironment(
   });
 
   const schedulerNotice =
-    "No CRON_SECRET or Vercel Cron env var is referenced in code; background scheduler uses in-process setInterval (not persistent on serverless Vercel).";
+    "In-process setInterval is disabled in production/serverless. /api/cron/run requires CRON_SECRET and fails closed (503) until an external scheduler is owner-approved and configured.";
   checks.push({
     id: "SCHEDULER_ARCHITECTURE_NOTICE",
-    envVar: "(none — CRON_SECRET not wired)",
+    envVar: "(architecture — external cron trigger not activated)",
     category: "scheduler",
     requiredForProduction: false,
     status: "NOT VERIFIED",
