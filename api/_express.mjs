@@ -4515,7 +4515,7 @@ function getShip24IntegrationStatus() {
     monthlyQuotaLimit: monthlyLimit,
     supportsDhlAndUps: true,
     supportedTargetCountries: ["NG", "CA", "US", "GB", "GH"],
-    missingRequirement: configured ? used >= monthlyLimit ? `Monthly Ship24 quota reached (${used}/${monthlyLimit}). Waiting for next UTC month reset or approved upgrade.` : "SHIP24_API_KEY configured (server-side only)." : "Optional: Add SHIP24_API_KEY in server environment variables to enable unified DHL/UPS/FedEx/postal tracking."
+    missingRequirement: configured ? used >= monthlyLimit ? `Monthly Ship24 quota reached (${used}/${monthlyLimit}). Waiting for next UTC month reset or approved upgrade.` : "SHIP24_API_KEY configured (server-side only). Tracks DHL, UPS, and other parcels without direct carrier accounts." : "Optional: Add SHIP24_API_KEY in server environment variables to track DHL, UPS, and other parcels when a genuine tracking number exists."
   };
 }
 async function trackParcelWithShip24(params) {
@@ -4543,7 +4543,7 @@ async function trackParcelWithShip24(params) {
       cached: false,
       trackingNumber,
       events: [],
-      message: "Ship24 tracking is disabled because SHIP24_API_KEY is not configured on the server.",
+      message: "Tracking unavailable: SHIP24_API_KEY is not configured on the server.",
       checkedAt
     };
   }
@@ -4762,16 +4762,357 @@ function getFedExIntegrationStatus() {
     missingRequirement
   };
 }
+var cachedCjToken = null;
+async function getCjAccessToken(params) {
+  if (params.useCache && cachedCjToken && Date.now() < cachedCjToken.expiresAtMs - 6e4) {
+    return { ok: true, token: cachedCjToken.token };
+  }
+  const authCtrl = new AbortController();
+  const authTimer = setTimeout(() => authCtrl.abort(), params.timeoutMs);
+  try {
+    const authRes = await params.fetchFn("https://developers.cjdropshipping.com/api2.0/v1/authentication/getAccessToken", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apiKey: params.apiKey }),
+      redirect: "error",
+      signal: authCtrl.signal
+    });
+    clearTimeout(authTimer);
+    if (!authRes.ok) {
+      return {
+        ok: false,
+        code: "CJ_AUTH_FAILED",
+        reason: `CJdropshipping authentication failed (HTTP ${authRes.status}).`
+      };
+    }
+    const authJson = await authRes.json();
+    if (authJson.code === 1600200) {
+      return {
+        ok: false,
+        code: "CJ_RATE_LIMITED",
+        reason: "CJdropshipping rate limit reached during authentication (code 1600200). Please retry shortly."
+      };
+    }
+    const tok = String(authJson?.data?.accessToken || "").trim();
+    if (!tok) {
+      return { ok: false, code: "CJ_AUTH_INVALID", reason: "CJdropshipping did not return an access token." };
+    }
+    if (params.useCache) {
+      const expMs = authJson?.data?.accessTokenExpiryDate ? Date.parse(authJson.data.accessTokenExpiryDate) : Date.now() + 23 * 60 * 60 * 1e3;
+      cachedCjToken = { token: tok, expiresAtMs: Number.isFinite(expMs) ? expMs : Date.now() + 23 * 60 * 60 * 1e3 };
+    }
+    return { ok: true, token: tok };
+  } catch (err) {
+    clearTimeout(authTimer);
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    return {
+      ok: false,
+      code: isAbort ? "CJ_TIMEOUT" : "CJ_NETWORK_ERROR",
+      reason: isAbort ? "CJdropshipping authentication timed out." : "Unable to reach CJdropshipping authentication service."
+    };
+  }
+}
+async function quoteCjDropshippingFreight(params) {
+  const apiKey = (process.env.CJ_DROPSHIPPING_API_KEY || "").trim();
+  if (!apiKey || apiKey.startsWith("MY_")) {
+    return {
+      available: false,
+      code: "CJ_NOT_CONFIGURED",
+      reason: "Shipping quotation unavailable: optional CJ_DROPSHIPPING_API_KEY is not configured on the server."
+    };
+  }
+  if (!Array.isArray(params.products) || params.products.length === 0) {
+    return {
+      available: false,
+      code: "EMPTY_PRODUCTS",
+      reason: "Shipping quotation unavailable: at least one supplier variant ID (vid) is required."
+    };
+  }
+  const dest = normalizeShippingCountryCode(params.endCountryCode);
+  if (!dest) {
+    return {
+      available: false,
+      code: "UNSUPPORTED_COUNTRY",
+      reason: `Shipping quotation unavailable: unsupported destination country (${params.endCountryCode}).`
+    };
+  }
+  const startIso = params.startCountryCode.trim().toUpperCase().slice(0, 2) || "CN";
+  const fetchFn = params.fetchImpl || fetch;
+  const timeoutMs = Math.max(1e3, Math.min(12e3, params.timeoutMs ?? 6e3));
+  const auth = await getCjAccessToken({
+    apiKey,
+    timeoutMs,
+    fetchFn,
+    useCache: !params.fetchImpl
+  });
+  if (!auth.ok) {
+    return { available: false, code: auth.code, reason: `Shipping quotation unavailable: ${auth.reason}` };
+  }
+  try {
+    const bodyPayload = {
+      startCountryCode: startIso,
+      endCountryCode: dest,
+      products: params.products.map((p) => ({
+        vid: String(p.vid).trim().slice(0, 80),
+        quantity: Math.max(1, Math.floor(Number(p.quantity || 1)))
+      }))
+    };
+    if (params.zip) {
+      const cleanZip = String(params.zip).trim().slice(0, 20);
+      if (/^[A-Za-z0-9 -]+$/.test(cleanZip)) bodyPayload.zip = cleanZip;
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const res = await fetchFn("https://developers.cjdropshipping.com/api2.0/v1/logistic/freightCalculate", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "CJ-Access-Token": auth.token
+      },
+      body: JSON.stringify(bodyPayload),
+      redirect: "error",
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (res.status === 429) {
+      return {
+        available: false,
+        code: "CJ_RATE_LIMITED",
+        reason: "Shipping quotation unavailable: CJdropshipping QPS rate limit reached (HTTP 429). Please retry shortly."
+      };
+    }
+    if (!res.ok) {
+      return {
+        available: false,
+        code: "CJ_FREIGHT_ERROR",
+        reason: `Shipping quotation unavailable: CJdropshipping freight API failed (HTTP ${res.status}).`
+      };
+    }
+    const json = await res.json();
+    if (json.code === 1600200) {
+      return {
+        available: false,
+        code: "CJ_RATE_LIMITED",
+        reason: "Shipping quotation unavailable: CJdropshipping rate limit reached (code 1600200). Please retry shortly."
+      };
+    }
+    if (!Array.isArray(json.data) || json.data.length === 0) {
+      return {
+        available: false,
+        code: "CJ_NO_OPTIONS",
+        reason: `Shipping quotation unavailable: CJdropshipping returned no verified shipping methods to ${TARGET_SHIPPING_COUNTRIES[dest].name} (${dest}).`
+      };
+    }
+    const options = [];
+    for (const row of json.data) {
+      const name = String(row.logisticName || "").trim().slice(0, 100);
+      const price = Number(row.logisticPrice);
+      const priceCnRaw = row.logisticPriceCn !== void 0 ? Number(row.logisticPriceCn) : NaN;
+      const aging = String(row.logisticAging || "").trim().slice(0, 60);
+      if (!name || !Number.isFinite(price) || price <= 0) continue;
+      options.push({
+        logisticName: name,
+        priceUsd: Number(price.toFixed(2)),
+        ...Number.isFinite(priceCnRaw) && priceCnRaw > 0 ? { priceCny: Number(priceCnRaw.toFixed(2)) } : {},
+        estimatedDeliveryWindow: aging || "Delivery window unavailable",
+        destinationCountry: dest,
+        startCountryCode: startIso,
+        quoteSource: "live_supplier_api"
+      });
+    }
+    if (options.length === 0) {
+      return {
+        available: false,
+        code: "CJ_INVALID_PRICES",
+        reason: "Shipping quotation unavailable: CJdropshipping did not return valid positive shipping prices."
+      };
+    }
+    return { available: true, destinationCountry: dest, options };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    return {
+      available: false,
+      code: isAbort ? "CJ_TIMEOUT" : "CJ_NETWORK_ERROR",
+      reason: isAbort ? "Shipping quotation unavailable: CJdropshipping freight request timed out." : "Shipping quotation unavailable: unable to reach CJdropshipping freight API."
+    };
+  }
+}
+async function trackParcelWithCjDropshipping(params) {
+  const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const san = sanitizeTrackingNumber(params.trackingNumber);
+  if (!san.ok) {
+    return {
+      ok: false,
+      status: "invalid_tracking_number",
+      provider: "cjdropshipping",
+      events: [],
+      message: san.error,
+      checkedAt
+    };
+  }
+  const trackingNumber = san.value;
+  const apiKey = (process.env.CJ_DROPSHIPPING_API_KEY || "").trim();
+  if (!apiKey || apiKey.startsWith("MY_")) {
+    return {
+      ok: false,
+      status: "not_configured",
+      provider: "cjdropshipping",
+      trackingNumber,
+      events: [],
+      message: "Tracking unavailable: CJ_DROPSHIPPING_API_KEY is not configured on the server.",
+      checkedAt
+    };
+  }
+  const fetchFn = params.fetchImpl || fetch;
+  const timeoutMs = Math.max(1e3, Math.min(12e3, params.timeoutMs ?? 6e3));
+  const auth = await getCjAccessToken({
+    apiKey,
+    timeoutMs,
+    fetchFn,
+    useCache: !params.fetchImpl
+  });
+  if (!auth.ok) {
+    return {
+      ok: false,
+      status: auth.code === "CJ_RATE_LIMITED" ? "rate_limited" : auth.code === "CJ_TIMEOUT" ? "timeout" : "provider_error",
+      provider: "cjdropshipping",
+      trackingNumber,
+      events: [],
+      message: auth.reason,
+      checkedAt
+    };
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const url = `https://developers.cjdropshipping.com/api2.0/v1/logistic/trackInfo?trackNumber=${encodeURIComponent(trackingNumber)}`;
+    const res = await fetchFn(url, {
+      method: "GET",
+      headers: {
+        "Content-Type": "application/json",
+        "CJ-Access-Token": auth.token
+      },
+      redirect: "error",
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (res.status === 429) {
+      return {
+        ok: false,
+        status: "rate_limited",
+        provider: "cjdropshipping",
+        trackingNumber,
+        events: [],
+        message: "Tracking unavailable: CJdropshipping rate limit reached (HTTP 429). Please retry shortly.",
+        checkedAt
+      };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: "provider_error",
+        provider: "cjdropshipping",
+        trackingNumber,
+        events: [],
+        message: `Tracking unavailable: CJdropshipping tracking API returned HTTP ${res.status}.`,
+        checkedAt
+      };
+    }
+    const json = await res.json();
+    if (json.code === 1600200) {
+      return {
+        ok: false,
+        status: "rate_limited",
+        provider: "cjdropshipping",
+        trackingNumber,
+        events: [],
+        message: "Tracking unavailable: CJdropshipping rate limit reached (code 1600200). Please retry shortly.",
+        checkedAt
+      };
+    }
+    const first = Array.isArray(json.data) ? json.data[0] : void 0;
+    if (!first) {
+      return {
+        ok: false,
+        status: "not_found",
+        provider: "cjdropshipping",
+        trackingNumber,
+        events: [],
+        message: "Awaiting supplier tracking information.",
+        checkedAt
+      };
+    }
+    const carrierName = first.logisticName ? String(first.logisticName).trim().slice(0, 100) : void 0;
+    const shipmentStatus = first.status ? String(first.status).trim().slice(0, 80) : void 0;
+    const transitCountry = first.transitCountry ? String(first.transitCountry).trim().slice(0, 10) : void 0;
+    const rawDetails = Array.isArray(first.trackDetailList) ? first.trackDetailList : [];
+    const events = rawDetails.filter((e) => e && typeof e === "object" && (e.content || e.location)).map((e, idx) => ({
+      eventId: `${trackingNumber}-cj-${idx}`.slice(0, 80),
+      occurrenceDatetime: String(e.date || "").trim().slice(0, 40),
+      status: String(e.content || shipmentStatus || "update").trim().slice(0, 160),
+      statusMilestone: String(shipmentStatus || "in_transit").trim().slice(0, 60),
+      location: String(e.location || "").trim().slice(0, 120),
+      courierCode: carrierName || "cjdropshipping"
+    })).sort((a, b) => {
+      const ta = Date.parse(a.occurrenceDatetime);
+      const tb = Date.parse(b.occurrenceDatetime);
+      if (!Number.isFinite(ta) && !Number.isFinite(tb)) return 0;
+      if (!Number.isFinite(ta)) return 1;
+      if (!Number.isFinite(tb)) return -1;
+      return tb - ta;
+    });
+    if (events.length === 0 && !shipmentStatus) {
+      return {
+        ok: false,
+        status: "not_found",
+        provider: "cjdropshipping",
+        trackingNumber,
+        carrierName,
+        transitCountry,
+        events: [],
+        message: "Awaiting supplier tracking information.",
+        checkedAt
+      };
+    }
+    return {
+      ok: true,
+      status: "found",
+      provider: "cjdropshipping",
+      trackingNumber,
+      carrierName,
+      shipmentStatus,
+      transitCountry,
+      signed: first.signStatus === 1,
+      events,
+      message: events.length > 0 ? `Retrieved ${events.length} verified tracking event(s) from CJdropshipping.` : `CJdropshipping shipment status: ${shipmentStatus}.`,
+      checkedAt
+    };
+  } catch (err) {
+    clearTimeout(timer);
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    return {
+      ok: false,
+      status: isAbort ? "timeout" : "provider_error",
+      provider: "cjdropshipping",
+      trackingNumber,
+      events: [],
+      message: isAbort ? "Tracking unavailable: CJdropshipping tracking request timed out." : "Tracking unavailable: unable to reach CJdropshipping tracking API.",
+      checkedAt
+    };
+  }
+}
 function getCjDropshippingIntegrationStatus() {
   const configured = Boolean((process.env.CJ_DROPSHIPPING_API_KEY || "").trim());
   return {
     id: "cjdropshipping",
-    name: "CJdropshipping API v2.0 (Read-Only Quotes)",
+    name: "CJdropshipping API v2.0 (Primary Supplier Quotes & Tracking)",
     configured,
     integrationStatus: configured ? "live_connected" : "awaiting_api_credentials",
     readOnlyMode: true,
     verifiedDate: "2026-12-25",
-    missingRequirement: configured ? "CJ_DROPSHIPPING_API_KEY configured (read-only freight quoting; live order creation intentionally disabled during development)." : "Optional: Add CJ_DROPSHIPPING_API_KEY in server env vars to fetch genuine supplier freight quotes."
+    trackingEndpoint: "/api2.0/v1/logistic/trackInfo",
+    freightEndpoint: "/api2.0/v1/logistic/freightCalculate",
+    missingRequirement: configured ? "CJ_DROPSHIPPING_API_KEY configured (primary source for supplier freight quotes & tracking; live order creation intentionally disabled during development)." : "Optional: Add CJ_DROPSHIPPING_API_KEY in server env vars to enable genuine supplier shipping quotations and tracking."
   };
 }
 
@@ -5461,57 +5802,9 @@ async function adapterQuoteShipping(supplier, marketCode, totalUnits, productIds
     }
   }
   if (supplier.adapterType === "sandbox_mock") {
-    if (process.env.NODE_ENV === "production" && (process.env.PAYMENT_MODE || "test").trim().toLowerCase() === "live") {
-      return {
-        available: false,
-        reason: `Shipping quotation unavailable: sandbox estimate rates are blocked in live production for ${MARKET_LABELS[marketCode]}. Connect a verified carrier or supplier rate API.`
-      };
-    }
-    if (supplier.sandboxScenario === "shipping_unavailable" || supplier.sandboxScenario === "api_error_always") {
-      return {
-        available: false,
-        reason: `Shipping quotation unavailable from ${supplier.name} (simulated offline / unquoted carrier route for ${MARKET_LABELS[marketCode]}).`
-      };
-    }
-    const baseByMarket = {
-      NG: { std: 14, exp: 31, etaStd: "5\u20138 business days (Lagos/Abuja customs cleared)", etaExp: "2\u20134 business days (DHL Express NG)", carrier: "DHL / Skynet Nigeria" },
-      UK: { std: 10, exp: 24, etaStd: "4\u20136 business days (Royal Mail / DPD Tracked)", etaExp: "2\u20133 business days (DHL Air UK)", carrier: "DPD / DHL UK" },
-      US: { std: 9, exp: 22, etaStd: "4\u20136 business days (USPS / UPS Ground)", etaExp: "2\u20133 business days (FedEx Priority)", carrier: "FedEx / UPS" }
-    };
-    const cfg = baseByMarket[marketCode];
-    const estimatedWeightKg = Number((totalUnits * 0.65).toFixed(2));
-    const weightSurcharge = Number((Math.max(0, totalUnits - 1) * 3.5).toFixed(2));
     return {
-      available: true,
-      methods: [
-        {
-          id: "standard",
-          label: "Standard Tracked International",
-          carrier: cfg.carrier,
-          feeUsd: Number((cfg.std + weightSurcharge).toFixed(2)),
-          estimatedDeliveryWindow: cfg.etaStd,
-          originHub: supplier.regionOrigin,
-          serviceSpeed: "standard",
-          estimatedWeightKg,
-          weightSurchargeUsd: weightSurcharge,
-          quoteSource: "sandbox_configured_rate",
-          limitationNote: "Estimated from sandbox rate table (no live carrier API key connected)."
-        },
-        {
-          id: "express",
-          label: "Express Air Courier (Priority Customs)",
-          carrier: "DHL Express / FedEx Priority",
-          feeUsd: Number((cfg.exp + weightSurcharge).toFixed(2)),
-          estimatedDeliveryWindow: cfg.etaExp,
-          originHub: supplier.regionOrigin,
-          serviceSpeed: "express",
-          estimatedWeightKg,
-          weightSurchargeUsd: weightSurcharge,
-          quoteSource: "sandbox_configured_rate",
-          limitationNote: "Estimated from sandbox rate table (no live carrier API key connected)."
-        }
-      ],
-      restrictions: totalUnits > 10 ? ["Bulk parcel (>10 units) may split into multiple customs manifests."] : []
+      available: false,
+      reason: `Shipping quotation unavailable for ${MARKET_LABELS[marketCode]} (${marketCode}). No verified carrier or supplier rate API is configured \u2014 estimated or placeholder fees are disabled.`
     };
   }
   const urlCheck = validateExternalSupplierUrl(supplier.apiBaseUrl, false);
@@ -5583,19 +5876,14 @@ async function adapterSubmitOrder(supplier, order) {
       }
     }
     const shortHash = crypto4.createHash("sha1").update(order.orderRef).digest("hex").slice(0, 6).toUpperCase();
-    const isExpress = order.shippingMethod.toLowerCase().includes("express");
-    const carrierCode = isExpress ? "dhl_express" : "skynet_local";
-    const carrierName = isExpress ? "DHL Express (Sandbox)" : "Skynet / Local Post (Sandbox)";
-    const trackingNumber = `${isExpress ? "DHL" : "SKY"}-${order.marketCode}-${shortHash}`;
     return {
       ok: true,
       supplierOrderRef: `SUP-SBX-${shortHash}`,
-      carrierCode,
-      carrierName,
-      trackingNumber,
+      carrierCode: void 0,
+      carrierName: void 0,
+      trackingNumber: void 0,
       trackingUrl: void 0,
-      // Never fabricate live tracking links for sandbox shipments
-      estimatedDeliveryWindow: isExpress ? "2\u20134 business days (Sandbox ETA)" : "5\u20138 business days (Sandbox ETA)"
+      estimatedDeliveryWindow: void 0
     };
   }
   const urlCheck = validateExternalSupplierUrl(supplier.apiBaseUrl, false);
@@ -6592,7 +6880,7 @@ async function submitPhysicalOrderToSupplier(params) {
     timestamp: now,
     stage: "supplier_accepted",
     actor: sup.name,
-    detail: `Accepted by ${sup.name} (Supplier Ref: ${res.supplierOrderRef}, Tracking: ${res.trackingNumber}).`
+    detail: res.trackingNumber ? `Accepted by ${sup.name} (Supplier Ref: ${res.supplierOrderRef}, Tracking: ${res.trackingNumber}).` : `Accepted by ${sup.name} (Supplier Ref: ${res.supplierOrderRef}). Awaiting supplier tracking information.`
   });
   saveSupplierLedger();
   recordSyncLog({
@@ -6711,51 +6999,13 @@ function acknowledgeSupplierAlert(alertId) {
   return true;
 }
 function getCarrierIntegrationsStatus() {
-  const dhlLive = Boolean((process.env.DHL_API_KEY || "").trim());
-  const upsLive = Boolean((process.env.UPS_API_KEY || "").trim());
   const fedex = getFedExIntegrationStatus();
   const ship24 = getShip24IntegrationStatus();
   const cj = getCjDropshippingIntegrationStatus();
   return [
     {
-      id: "dhl_express",
-      name: "DHL Express",
-      markets: ["NG", "UK", "US"],
-      integrationStatus: dhlLive ? "live_connected" : "awaiting_api_credentials",
-      trackingUrlSupported: true,
-      webhookSupported: true,
-      missingRequirement: dhlLive ? "Optional DHL_API_KEY configured." : "Optional: DHL_API_KEY is unset (checkout and other carriers continue operating normally)."
-    },
-    {
-      id: "fedex",
-      name: "FedEx International (REST OAuth 2.0)",
-      markets: ["NG", "UK", "US"],
-      integrationStatus: fedex.integrationStatus,
-      trackingUrlSupported: true,
-      webhookSupported: true,
-      missingRequirement: fedex.missingRequirement
-    },
-    {
-      id: "ups",
-      name: "UPS Worldwide",
-      markets: ["UK", "US", "NG"],
-      integrationStatus: upsLive ? "live_connected" : "awaiting_api_credentials",
-      trackingUrlSupported: true,
-      webhookSupported: true,
-      missingRequirement: upsLive ? "Optional UPS_API_KEY configured." : "Optional: UPS_API_KEY is unset (checkout and other carriers continue operating normally)."
-    },
-    {
-      id: "ship24",
-      name: "Ship24 Universal Tracking",
-      markets: ["NG", "UK", "US"],
-      integrationStatus: ship24.integrationStatus === "live_connected" ? "live_connected" : "awaiting_api_credentials",
-      trackingUrlSupported: false,
-      webhookSupported: true,
-      missingRequirement: ship24.missingRequirement
-    },
-    {
       id: "cjdropshipping",
-      name: "CJdropshipping API v2.0 (Read-Only Quotes)",
+      name: "CJdropshipping API v2.0 (Primary Supplier Quotes & Tracking)",
       markets: ["NG", "UK", "US"],
       integrationStatus: cj.integrationStatus,
       trackingUrlSupported: false,
@@ -6763,22 +7013,49 @@ function getCarrierIntegrationsStatus() {
       missingRequirement: cj.missingRequirement
     },
     {
+      id: "ship24",
+      name: "Ship24 Universal Tracking (DHL / UPS / Other Parcels)",
+      markets: ["NG", "UK", "US"],
+      integrationStatus: ship24.integrationStatus === "live_connected" ? "live_connected" : "awaiting_api_credentials",
+      trackingUrlSupported: false,
+      webhookSupported: true,
+      missingRequirement: ship24.missingRequirement
+    },
+    {
+      id: "dhl_express",
+      name: "DHL Express (Tracked via Ship24)",
+      markets: ["NG", "UK", "US"],
+      integrationStatus: ship24.integrationStatus === "live_connected" ? "live_connected" : "awaiting_api_credentials",
+      trackingUrlSupported: true,
+      webhookSupported: true,
+      missingRequirement: "No direct DHL account or API key required. Tracked via Ship24 when a genuine tracking number is available."
+    },
+    {
+      id: "ups",
+      name: "UPS Worldwide (Tracked via Ship24)",
+      markets: ["UK", "US", "NG"],
+      integrationStatus: ship24.integrationStatus === "live_connected" ? "live_connected" : "awaiting_api_credentials",
+      trackingUrlSupported: true,
+      webhookSupported: true,
+      missingRequirement: "No direct UPS account or API key required. Tracked via Ship24 when a genuine tracking number is available."
+    },
+    {
+      id: "fedex",
+      name: "FedEx International (Optional REST OAuth 2.0)",
+      markets: ["NG", "UK", "US"],
+      integrationStatus: fedex.integrationStatus,
+      trackingUrlSupported: true,
+      webhookSupported: true,
+      missingRequirement: fedex.missingRequirement
+    },
+    {
       id: "dpd_royal_mail",
       name: "DPD / Royal Mail (UK)",
       markets: ["UK"],
-      integrationStatus: "awaiting_api_credentials",
+      integrationStatus: ship24.integrationStatus === "live_connected" ? "live_connected" : "awaiting_api_credentials",
       trackingUrlSupported: true,
       webhookSupported: false,
-      missingRequirement: "Configure via external supplier REST tracking webhook or Ship24."
-    },
-    {
-      id: "skynet_sandbox",
-      name: "Skynet / Local Post (Sandbox Adapter)",
-      markets: ["NG", "UK", "US"],
-      integrationStatus: "sandbox_adapter",
-      trackingUrlSupported: false,
-      webhookSupported: true,
-      missingRequirement: "Built-in deterministic sandbox adapter; does not connect to live courier hubs."
+      missingRequirement: "Tracked via external supplier webhook or Ship24 when a genuine tracking number is available."
     }
   ];
 }
@@ -7083,6 +7360,23 @@ async function refreshOrderTracking(params) {
       }
     }
   }
+  if (order.trackingNumber && (process.env.CJ_DROPSHIPPING_API_KEY || "").trim()) {
+    const cj = await trackParcelWithCjDropshipping({
+      trackingNumber: order.trackingNumber
+    });
+    if (cj.ok && (cj.events.length > 0 || cj.shipmentStatus)) {
+      order.carrierName = order.carrierName || cj.carrierName || void 0;
+      order.trackingUrl = sanitizeExternalTrackingUrl(order.trackingUrl);
+      order.lastTrackingSyncAt = (/* @__PURE__ */ new Date()).toISOString();
+      saveSupplierLedger();
+      return {
+        ok: true,
+        source: "live_supplier_api",
+        message: cj.message,
+        record: order
+      };
+    }
+  }
   if (order.trackingNumber && (process.env.SHIP24_API_KEY || "").trim()) {
     const s24 = await trackParcelWithShip24({
       trackingNumber: order.trackingNumber,
@@ -7107,7 +7401,7 @@ async function refreshOrderTracking(params) {
   return {
     ok: true,
     source: "stored_record",
-    message: "Showing latest verified tracking state (no fabricated tracking events generated).",
+    message: order.trackingNumber ? "Tracking unavailable" : "Awaiting supplier tracking information.",
     record: order
   };
 }
@@ -26186,13 +26480,57 @@ ${summaryContext || "None"}`,
     if (body.destinationCountry && !explicitDest) {
       res.status(400).json({
         available: false,
-        reason: "Unsupported destination country. Supported: NG, CA, US, GB, GH."
+        reason: "Shipping quotation unavailable: unsupported destination country. Supported: NG, CA, US, GB, GH."
       });
       return;
     }
     const countryCode = body.countryCode || "USD";
     if (!["USD", "NGN", "GBP"].includes(countryCode)) {
-      res.status(400).json({ available: false, reason: "Unsupported checkout currency code. Supported: NGN, USD, GBP." });
+      res.status(400).json({
+        available: false,
+        reason: "Shipping quotation unavailable: unsupported checkout currency code. Supported: NGN, USD, GBP."
+      });
+      return;
+    }
+    const items = Array.isArray(body.items) ? body.items : [];
+    const targetIso = explicitDest || normalizeShippingCountryCode(countryCode) || "US";
+    if (Array.isArray(body.cjProducts) && body.cjProducts.length > 0) {
+      const cjQuote = await quoteCjDropshippingFreight({
+        startCountryCode: String(body.startCountryCode || "CN"),
+        endCountryCode: targetIso,
+        products: body.cjProducts,
+        zip: body.zip
+      });
+      if (!cjQuote.available) {
+        res.json({
+          available: false,
+          marketCode: targetIso,
+          destinationCountry: TARGET_SHIPPING_COUNTRIES[targetIso].name,
+          methods: [],
+          restrictions: [],
+          supplierNames: [],
+          canRetry: true,
+          reason: cjQuote.reason,
+          containsSandboxEstimate: false
+        });
+        return;
+      }
+      res.json({
+        available: true,
+        marketCode: targetIso,
+        destinationCountry: TARGET_SHIPPING_COUNTRIES[targetIso].name,
+        methods: cjQuote.options.map((opt, idx) => ({
+          id: `cj_${idx}_${opt.logisticName.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 32)}`,
+          label: opt.logisticName,
+          carrier: opt.logisticName,
+          feeUsd: opt.priceUsd,
+          estimatedDeliveryWindow: opt.estimatedDeliveryWindow,
+          quoteSource: "live_supplier_api"
+        })),
+        restrictions: [],
+        supplierNames: ["CJdropshipping"],
+        containsSandboxEstimate: false
+      });
       return;
     }
     if (explicitDest === "CA" || explicitDest === "GH") {
@@ -26205,12 +26543,11 @@ ${summaryContext || "None"}`,
         restrictions: [],
         supplierNames: [],
         canRetry: true,
-        reason: `Shipping quotation unavailable for ${meta.name} (${explicitDest}). No verified carrier or supplier rate is configured yet \u2014 no estimated fee will be added.`,
+        reason: `Shipping quotation unavailable for ${meta.name} (${explicitDest}). No verified supplier or carrier rate is configured yet \u2014 no estimated fee will be added.`,
         containsSandboxEstimate: false
       });
       return;
     }
-    const items = Array.isArray(body.items) ? body.items : [];
     const quote = await quotePhysicalShipping({ countryCode, items });
     res.json(quote);
   });
@@ -26322,6 +26659,46 @@ ${summaryContext || "None"}`,
       eligibility: outcome.record ? getOrderEligibilityFlags(outcome.record.trackingStage) : void 0
     });
   });
+  app2.post("/api/orders/:orderRef/track-cj", async (req, res) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const rl = checkRateLimit(`cj_track:${ip}`, 15, 10 * 60 * 1e3);
+    if (!rl.allowed) {
+      res.status(429).json({ ok: false, error: "Too many tracking requests. Please wait a few minutes." });
+      return;
+    }
+    const orderRef = String(req.params.orderRef || "").trim();
+    const central = getCentralOrderTracking(orderRef);
+    if (!central) {
+      res.status(404).json({ ok: false, error: `No tracking record found for ${orderRef}.` });
+      return;
+    }
+    const decoded = await resolveOptionalUser(req);
+    const body = req.body || {};
+    const bodyEmail = String(body.email || "").trim().toLowerCase();
+    const isSuperAdmin = decoded ? await isElevatedSuperAdminRequest(req, decoded) : false;
+    const ownsAuthed = decoded ? central.userId === decoded.uid || Boolean(decoded.email_verified) && Boolean(decoded.email) && central.customerEmail.toLowerCase() === decoded.email.toLowerCase() : false;
+    const verifiedGuest = Boolean(bodyEmail) && verifyGuestOrderTracking({ orderRef, email: bodyEmail }).ok;
+    if (!isSuperAdmin && !ownsAuthed && !verifiedGuest) {
+      res.status(403).json({ ok: false, error: "Forbidden: Verify order ownership to access parcel tracking." });
+      return;
+    }
+    const targetTrackingNumber = String(central.trackingNumber || body.trackingNumber || "").trim();
+    if (!targetTrackingNumber) {
+      res.json({
+        ok: false,
+        status: "not_found",
+        provider: "cjdropshipping",
+        events: [],
+        message: "Awaiting supplier tracking information.",
+        checkedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+      return;
+    }
+    const result = await trackParcelWithCjDropshipping({
+      trackingNumber: targetTrackingNumber
+    });
+    res.json(result);
+  });
   app2.post("/api/orders/:orderRef/track-ship24", async (req, res) => {
     const ip = req.ip || req.socket.remoteAddress || "unknown";
     const rl = checkRateLimit(`ship24_track:${ip}`, 15, 10 * 60 * 1e3);
@@ -26353,7 +26730,7 @@ ${summaryContext || "None"}`,
         provider: "ship24",
         cached: false,
         events: [],
-        message: "Tracking number is pending from supplier/carrier. No fabricated tracking events generated.",
+        message: "Awaiting supplier tracking information.",
         checkedAt: (/* @__PURE__ */ new Date()).toISOString()
       });
       return;
@@ -26367,21 +26744,21 @@ ${summaryContext || "None"}`,
   app2.get("/api/admin/shipping/providers-status", requireVerifiedAdmin, (_req, res) => {
     res.json({
       ok: true,
+      cjdropshipping: getCjDropshippingIntegrationStatus(),
+      ship24: getShip24IntegrationStatus(),
       dhl: {
         id: "dhl",
-        configured: Boolean((process.env.DHL_API_KEY || "").trim()),
-        optional: true,
-        status: (process.env.DHL_API_KEY || "").trim() ? "live_connected" : "awaiting_api_credentials"
+        directAccountRequired: false,
+        trackingProvider: "ship24",
+        note: "No direct DHL account or API key required. Tracked via Ship24 when a genuine tracking number is available."
       },
       ups: {
         id: "ups",
-        configured: Boolean((process.env.UPS_API_KEY || "").trim()),
-        optional: true,
-        status: (process.env.UPS_API_KEY || "").trim() ? "live_connected" : "awaiting_api_credentials"
+        directAccountRequired: false,
+        trackingProvider: "ship24",
+        note: "No direct UPS account or API key required. Tracked via Ship24 when a genuine tracking number is available."
       },
       fedex: getFedExIntegrationStatus(),
-      ship24: getShip24IntegrationStatus(),
-      cjdropshipping: getCjDropshippingIntegrationStatus(),
       targetCountries: Object.values(TARGET_SHIPPING_COUNTRIES)
     });
   });
