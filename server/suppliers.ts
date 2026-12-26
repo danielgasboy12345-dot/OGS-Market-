@@ -2802,7 +2802,7 @@ export interface CarrierIntegrationStatus {
   id: string;
   name: string;
   markets: SupportedMarketCode[];
-  integrationStatus: "sandbox_adapter" | "awaiting_api_credentials" | "live_connected";
+  integrationStatus: "sandbox_adapter" | "not_configured" | "configured_unverified" | "verified" | "degraded" | "unavailable";
   trackingUrlSupported: boolean;
   webhookSupported: boolean;
   missingRequirement: string;
@@ -2815,7 +2815,7 @@ export function getCarrierIntegrationsStatus(): CarrierIntegrationStatus[] {
   return [
     {
       id: "cjdropshipping",
-      name: "CJdropshipping API v2.0 (Primary Supplier Quotes & Tracking)",
+      name: "CJdropshipping API v2.0 (Primary Supplier Products, Quotes & Tracking)",
       markets: ["NG", "UK", "US"],
       integrationStatus: cj.integrationStatus,
       trackingUrlSupported: false,
@@ -2826,43 +2826,43 @@ export function getCarrierIntegrationsStatus(): CarrierIntegrationStatus[] {
       id: "ship24",
       name: "Ship24 Universal Tracking (DHL / UPS / Other Parcels)",
       markets: ["NG", "UK", "US"],
-      integrationStatus: ship24.integrationStatus === "live_connected" ? "live_connected" : "awaiting_api_credentials",
+      integrationStatus: ship24.integrationStatus,
       trackingUrlSupported: false,
-      webhookSupported: true,
+      webhookSupported: ship24.webhookSupported,
       missingRequirement: ship24.missingRequirement,
     },
     {
       id: "dhl_express",
       name: "DHL Express (Tracked via Ship24)",
       markets: ["NG", "UK", "US"],
-      integrationStatus: ship24.integrationStatus === "live_connected" ? "live_connected" : "awaiting_api_credentials",
+      integrationStatus: ship24.integrationStatus,
       trackingUrlSupported: true,
-      webhookSupported: true,
+      webhookSupported: ship24.webhookSupported,
       missingRequirement: "No direct DHL account or API key required. Tracked via Ship24 when a genuine tracking number is available.",
     },
     {
       id: "ups",
       name: "UPS Worldwide (Tracked via Ship24)",
       markets: ["UK", "US", "NG"],
-      integrationStatus: ship24.integrationStatus === "live_connected" ? "live_connected" : "awaiting_api_credentials",
+      integrationStatus: ship24.integrationStatus,
       trackingUrlSupported: true,
-      webhookSupported: true,
+      webhookSupported: ship24.webhookSupported,
       missingRequirement: "No direct UPS account or API key required. Tracked via Ship24 when a genuine tracking number is available.",
     },
     {
       id: "fedex",
-      name: "FedEx International (Optional REST OAuth 2.0)",
+      name: "FedEx International (Optional Sandbox OAuth 2.0)",
       markets: ["NG", "UK", "US"],
       integrationStatus: fedex.integrationStatus,
       trackingUrlSupported: true,
-      webhookSupported: true,
+      webhookSupported: false,
       missingRequirement: fedex.missingRequirement,
     },
     {
       id: "dpd_royal_mail",
       name: "DPD / Royal Mail (UK)",
       markets: ["UK"],
-      integrationStatus: ship24.integrationStatus === "live_connected" ? "live_connected" : "awaiting_api_credentials",
+      integrationStatus: ship24.integrationStatus,
       trackingUrlSupported: true,
       webhookSupported: false,
       missingRequirement: "Tracked via external supplier webhook or Ship24 when a genuine tracking number is available.",

@@ -316,6 +316,7 @@ import {
   getCjDropshippingIntegrationStatus,
   getFedExIntegrationStatus,
   getShip24IntegrationStatus,
+  lookupCjDropshippingProduct,
   normalizeShippingCountryCode,
   quoteCjDropshippingFreight,
   sanitizeExternalTrackingUrl,
@@ -2492,6 +2493,37 @@ export function createApiApp(options: { includeErrorHandler?: boolean } = {}) {
       trackingNumber: targetTrackingNumber,
       destinationCountry: central.marketCode,
     });
+    res.json(result);
+  });
+
+  // Super Admin read-only CJdropshipping API v2.0 product & variant lookup (never creates orders)
+  app.get("/api/admin/shipping/cj/product", requireVerifiedAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const rl = checkRateLimit(`cj_product:${ip}`, 20, 10 * 60 * 1000);
+    if (!rl.allowed) {
+      res.status(429).json({ ok: false, error: "Too many CJdropshipping product lookup requests. Please wait a few minutes." });
+      return;
+    }
+    const pid = typeof req.query.pid === "string" ? req.query.pid.trim() : undefined;
+    const productSku = typeof req.query.sku === "string" ? req.query.sku.trim() : undefined;
+    const keyword = typeof req.query.keyword === "string" ? req.query.keyword.trim() : undefined;
+    const result = await lookupCjDropshippingProduct({ pid, productSku, keyword });
+    if (!result.ok) {
+      const status =
+        result.code === "CJ_NOT_CONFIGURED"
+          ? 503
+          : result.code === "MISSING_QUERY"
+            ? 400
+            : result.code === "CJ_RATE_LIMITED"
+              ? 429
+              : result.code === "CJ_PRODUCT_NOT_FOUND"
+                ? 404
+                : result.code === "CJ_TIMEOUT"
+                  ? 504
+                  : 502;
+      res.status(status).json(result);
+      return;
+    }
     res.json(result);
   });
 

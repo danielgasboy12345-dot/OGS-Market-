@@ -36,7 +36,7 @@ interface ShippingOverviewResponse {
     id: string;
     name: string;
     markets: string[];
-    integrationStatus: 'sandbox_adapter' | 'awaiting_api_credentials' | 'live_connected';
+    integrationStatus: 'sandbox_adapter' | 'not_configured' | 'configured_unverified' | 'verified' | 'degraded' | 'unavailable';
     trackingUrlSupported: boolean;
     webhookSupported: boolean;
     missingRequirement: string;
@@ -419,18 +419,26 @@ export function AdminShippingManagementPanel({
                 <p className="font-title text-title-md text-light-on-surface">{c.name}</p>
                 <span
                   className={`px-2 py-0.5 rounded font-label text-label-sm ${
-                    c.integrationStatus === 'live_connected'
+                    c.integrationStatus === 'verified'
                       ? 'bg-success-container text-on-success-container'
-                      : c.integrationStatus === 'sandbox_adapter'
+                      : c.integrationStatus === 'configured_unverified' || c.integrationStatus === 'sandbox_adapter'
                         ? 'bg-light-surface-container text-light-primary'
-                        : 'bg-warning-container text-on-warning-container'
+                        : c.integrationStatus === 'unavailable'
+                          ? 'bg-error-container text-on-error-container'
+                          : 'bg-warning-container text-on-warning-container'
                   }`}
                 >
-                  {c.integrationStatus === 'live_connected'
-                    ? 'Live Connected'
-                    : c.integrationStatus === 'sandbox_adapter'
-                      ? 'Sandbox Adapter'
-                      : 'Awaiting Credentials'}
+                  {c.integrationStatus === 'verified'
+                    ? 'Verified'
+                    : c.integrationStatus === 'configured_unverified'
+                      ? 'Configured (Unverified)'
+                      : c.integrationStatus === 'degraded'
+                        ? 'Degraded'
+                        : c.integrationStatus === 'unavailable'
+                          ? 'Unavailable'
+                          : c.integrationStatus === 'sandbox_adapter'
+                            ? 'Sandbox Adapter'
+                            : 'Not Configured'}
                 </span>
               </div>
               <p className="font-body text-body-sm text-light-on-surface-variant">

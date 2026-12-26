@@ -110,11 +110,11 @@ async function runTests() {
       const cj = carriers.find((c) => c.id === "cjdropshipping");
       const sandbox = carriers.find((c) => c.id === "skynet_sandbox");
 
-      assert.ok(cj && cj.integrationStatus === "awaiting_api_credentials");
-      assert.ok(ship24 && ship24.integrationStatus === "awaiting_api_credentials");
+      assert.ok(cj && cj.integrationStatus === "not_configured");
+      assert.ok(ship24 && ship24.integrationStatus === "not_configured");
       assert.ok(dhl && dhl.missingRequirement.toLowerCase().includes("no direct dhl"));
       assert.ok(ups && ups.missingRequirement.toLowerCase().includes("no direct ups"));
-      assert.ok(fedex && fedex.integrationStatus === "awaiting_api_credentials");
+      assert.ok(fedex && fedex.integrationStatus === "not_configured");
       assert.equal(sandbox, undefined, "Fake sandbox carrier should not appear in provider status");
       assert.equal(getCjDropshippingIntegrationStatus().readOnlyMode, true);
       assert.equal(getCjDropshippingIntegrationStatus().trackingEndpoint, "/api2.0/v1/logistic/trackInfo");
@@ -147,7 +147,8 @@ async function runTests() {
     },
     () => {
       const full = getFedExIntegrationStatus();
-      assert.equal(full.detailStatus, "configured_production");
+      assert.equal(full.detailStatus, "configured_production_blocked");
+      assert.equal(full.integrationStatus, "unavailable");
       assert.equal(full.accountNumberConfigured, true);
       assert.equal(full.meterNumberRequired, false);
       const raw = JSON.stringify(full);
@@ -219,7 +220,8 @@ async function runTests() {
     assert.equal(blocked.ok, false);
     assert.equal(blocked.status, "quota_exhausted");
     assert.equal(calls, 1);
-    assert.equal(getShip24IntegrationStatus().integrationStatus, "quota_exhausted");
+    assert.equal(getShip24IntegrationStatus().integrationStatus, "degraded");
+    assert.equal(getShip24IntegrationStatus().monthlyQuotaUsed, 1);
 
     // Mocked HTTP 402 from provider also maps to quota_exhausted cleanly
     resetShip24CacheForTesting();

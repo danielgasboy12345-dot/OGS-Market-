@@ -445,6 +445,46 @@ export function getFlutterwavePaymentOptionsForCurrency(currency: CurrencyCode):
   return "card,account";
 }
 
+export type PaymentFetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+const DEFAULT_FLW_TIMEOUT_MS = 10_000;
+
+function sanitizeProviderErrorMessage(raw: unknown, fallback: string): string {
+  const text = String(raw || "").replace(/[\r\n\t]+/g, " ").trim();
+  if (!text) return fallback;
+  return text
+    .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, "Bearer [REDACTED]")
+    .replace(/FLW(?:SECK|PUBK)(?:_TEST)?-[A-Za-z0-9_\-]+/gi, "[REDACTED_FLW_KEY]")
+    .replace(/\b(?:sk|pk|whsec)_[A-Za-z0-9_\-]{10,}\b/gi, "[REDACTED_KEY]")
+    .slice(0, 240);
+}
+
+async function fetchFlutterwaveWithTimeout(
+  url: string,
+  init: RequestInit,
+  options?: { fetchImpl?: PaymentFetchLike; timeoutMs?: number },
+): Promise<{ response: Response } | { error: string; isTimeout: boolean }> {
+  const fetchFn: PaymentFetchLike = options?.fetchImpl || fetch;
+  const timeoutMs = Math.max(25, Math.min(25_000, options?.timeoutMs ?? DEFAULT_FLW_TIMEOUT_MS));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchFn(url, {
+      ...init,
+      redirect: "error",
+      signal: controller.signal,
+    });
+    return { response };
+  } catch (err: unknown) {
+    const isTimeout = err instanceof Error && err.name === "AbortError";
+    const msg = isTimeout
+      ? `Flutterwave request timed out after ${timeoutMs}ms.`
+      : sanitizeProviderErrorMessage(err instanceof Error ? err.message : "Network error", "Network error reaching Flutterwave API.");
+    return { error: msg, isTimeout };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function isFlutterwaveCurrenciesExplicitlyConfigured(): boolean {
   const raw = (process.env.FLW_ENABLED_CURRENCIES || "").trim();
   return raw.length > 0 && !isPlaceholderValue(raw);
@@ -1519,6 +1559,10 @@ export async function initializePaymentTransaction(input: {
   authoritativeCurrency?: CurrencyCode;
   authoritativeAutoConverted?: boolean;
   flutterwavePaymentPlanId?: number;
+  /** Explicit non-production opt-in for offline synthetic harness tests only. Ignored in production/Vercel. */
+  useOfflineHarness?: boolean;
+  fetchImpl?: PaymentFetchLike;
+  timeoutMs?: number;
 }): Promise<
   | { ok: true; duplicateIdempotent: boolean; transaction: PaymentTransactionRecord }
   | { ok: false; status: number; code: string; error: string }
@@ -1670,8 +1714,11 @@ export async function initializePaymentTransaction(input: {
   let authorizationUrl: string | undefined;
   let providerReference: string | undefined;
 
-  // Use real Flutterwave Test API ONLY if an explicit FLWSECK_TEST key is configured on the server
+  // Use real Flutterwave Test API when FLW_SECRET_KEY is configured (unless explicitly opted into offline test harness in non-prod)
   const flwKey = (process.env.FLW_SECRET_KEY || "").trim();
+  const hasConfiguredFlwKey = hasKey("FLW_SECRET_KEY");
+  const isProdOrVercel = process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
+  const offlineHarnessRequested = Boolean(input.useOfflineHarness) && !isProdOrVercel;
   const safeRedirectUrl = (() => {
     const canonicalBase = (process.env.CANONICAL_URL || process.env.APP_URL || "").trim().replace(/\/+$/, "");
     const fallbackUrl = canonicalBase ? `${canonicalBase}/#/checkout` : "http://localhost:3000/#/checkout";
@@ -1683,14 +1730,14 @@ export async function initializePaymentTransaction(input: {
         // Ignore malformed canonical URL env
       }
     }
-    if (process.env.NODE_ENV !== "production" && !process.env.VERCEL) {
+    if (!isProdOrVercel) {
       allowedHosts.add("localhost:3000");
       allowedHosts.add("127.0.0.1:3000");
     }
     const raw = String(input.callbackUrl || fallbackUrl).trim();
     try {
       const u = new URL(raw);
-      const isHttp = u.protocol === "https:" || (u.protocol === "http:" && process.env.NODE_ENV !== "production" && !process.env.VERCEL);
+      const isHttp = u.protocol === "https:" || (u.protocol === "http:" && !isProdOrVercel);
       if (isHttp && allowedHosts.has(u.host.toLowerCase())) {
         return u.toString();
       }
@@ -1700,9 +1747,27 @@ export async function initializePaymentTransaction(input: {
     }
   })();
 
-  if (input.providerId === "flutterwave" && flwKey.startsWith("FLWSECK_TEST")) {
-    try {
-      const res = await fetch("https://api.flutterwave.com/v3/payments", {
+  if (input.providerId === "flutterwave" && hasConfiguredFlwKey && !offlineHarnessRequested) {
+    if (getPaymentEnvironmentMode() === "test" && !flwKey.startsWith("FLWSECK_TEST")) {
+      appendAudit(
+        input.customerEmail,
+        "FLW_LIVE_KEY_BLOCKED",
+        txRef,
+        "flutterwave",
+        "blocked_403",
+        "Non-test Flutterwave secret key blocked while OGS Market is locked to TEST MODE.",
+      );
+      return {
+        ok: false,
+        status: 403,
+        code: "LIVE_KEY_BLOCKED",
+        error: "Non-test Flutterwave secret key is blocked while OGS Market is locked to test mode.",
+      };
+    }
+
+    const fetchOut = await fetchFlutterwaveWithTimeout(
+      "https://api.flutterwave.com/v3/payments",
+      {
         method: "POST",
         headers: {
           Authorization: `Bearer ${flwKey}`,
@@ -1728,32 +1793,59 @@ export async function initializePaymentTransaction(input: {
             description: `Order ${orderRef}`,
           },
         }),
-      });
-      const json = (await res.json()) as { status?: string; message?: string; data?: { link?: string } };
-      if (res.ok && json.status === "success" && json.data?.link) {
-        mode = "provider_sandbox";
-        authorizationUrl = json.data.link;
-        providerReference = txRef;
-      } else {
-        appendAudit(
-          input.customerEmail,
-          "FLW_INIT_API_ERROR",
-          txRef,
-          "flutterwave",
-          `http_${res.status}`,
-          `Flutterwave /v3/payments returned HTTP ${res.status}: ${json.message || "Unable to create hosted checkout link"}. Fallback sandbox harness used.`,
-        );
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Network error";
+      },
+      { fetchImpl: input.fetchImpl, timeoutMs: input.timeoutMs },
+    );
+
+    if ("error" in fetchOut) {
+      appendAudit(
+        input.customerEmail,
+        fetchOut.isTimeout ? "FLW_INIT_TIMEOUT" : "FLW_INIT_API_ERROR",
+        txRef,
+        "flutterwave",
+        fetchOut.isTimeout ? "timeout" : "network_error",
+        fetchOut.error,
+      );
+      return {
+        ok: false,
+        status: fetchOut.isTimeout ? 504 : 502,
+        code: fetchOut.isTimeout ? "FLW_INIT_TIMEOUT" : "FLW_INIT_NETWORK_ERROR",
+        error: fetchOut.error,
+      };
+    }
+
+    let json: { status?: string; message?: string; data?: { link?: string } } = {};
+    try {
+      json = (await fetchOut.response.json()) as { status?: string; message?: string; data?: { link?: string } };
+    } catch {
+      const parseErr = `Flutterwave returned an invalid response (HTTP ${fetchOut.response.status}).`;
+      appendAudit(input.customerEmail, "FLW_INIT_API_ERROR", txRef, "flutterwave", "invalid_json", parseErr);
+      return { ok: false, status: 502, code: "FLW_INIT_API_ERROR", error: parseErr };
+    }
+
+    if (fetchOut.response.ok && json.status === "success" && json.data?.link) {
+      mode = "provider_sandbox";
+      authorizationUrl = json.data.link;
+      providerReference = txRef;
+    } else {
+      const safeMsg = sanitizeProviderErrorMessage(
+        json.message,
+        `Flutterwave failed to initialize test checkout (HTTP ${fetchOut.response.status}).`,
+      );
       appendAudit(
         input.customerEmail,
         "FLW_INIT_API_ERROR",
         txRef,
         "flutterwave",
-        "network_error",
-        `Flutterwave /v3/payments unreachable (${msg}). Fallback sandbox harness used.`,
+        `http_${fetchOut.response.status}`,
+        safeMsg,
       );
+      return {
+        ok: false,
+        status: fetchOut.response.status === 429 ? 429 : 502,
+        code: fetchOut.response.status === 429 ? "FLW_RATE_LIMITED" : "FLW_INIT_API_ERROR",
+        error: safeMsg,
+      };
     }
   }
 
@@ -1939,6 +2031,7 @@ export function verifyWebhookSignature(
 async function verifyWithFlutterwaveTransactionApi(
   tx: PaymentTransactionRecord,
   actor: string,
+  options?: { fetchImpl?: PaymentFetchLike; timeoutMs?: number },
 ): Promise<{
   apiReachable: boolean;
   confirmedPaid: boolean;
@@ -1964,10 +2057,31 @@ async function verifyWithFlutterwaveTransactionApi(
   }
   try {
     const ref = encodeURIComponent(tx.txRef);
-    const res = await fetch(`https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${ref}`, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${flwKey}` },
-    });
+    const fetchOut = await fetchFlutterwaveWithTimeout(
+      `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${ref}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${flwKey}` },
+      },
+      options,
+    );
+    if ("error" in fetchOut) {
+      appendAudit(
+        actor,
+        fetchOut.isTimeout ? "FLW_VERIFY_TIMEOUT" : "FLW_VERIFY_API_ERROR",
+        tx.txRef,
+        "flutterwave",
+        fetchOut.isTimeout ? "timeout" : "pending",
+        `${fetchOut.error} Payment remains unverified.`,
+      );
+      return {
+        apiReachable: false,
+        confirmedPaid: false,
+        fulfilmentTriggered: false,
+        error: `${fetchOut.error} Payment remains locked until verified.`,
+      };
+    }
+    const res = fetchOut.response;
     const json = (await res.json()) as {
       status?: string;
       message?: string;
@@ -2725,6 +2839,8 @@ export async function completeSandboxTestTransaction(params: {
 
 export async function verifyPaymentTransaction(params: {
   txRef: string;
+  fetchImpl?: PaymentFetchLike;
+  timeoutMs?: number;
 }): Promise<{
   verified: boolean;
   status: PaymentStatus;
@@ -2754,8 +2870,19 @@ export async function verifyPaymentTransaction(params: {
     tx.status !== "currency_mismatch" &&
     tx.verifiedVia !== "flutterwave_verify_api"
   ) {
-    await verifyWithFlutterwaveTransactionApi(tx, "server:verify");
+    const verifyOut = await verifyWithFlutterwaveTransactionApi(tx, "server:verify", {
+      fetchImpl: params.fetchImpl,
+      timeoutMs: params.timeoutMs,
+    });
     saveLedger();
+    if (!verifyOut.confirmedPaid && verifyOut.error && (tx.status === "pending" || tx.status === "processing")) {
+      return {
+        verified: false,
+        status: tx.status,
+        transaction: tx,
+        error: sanitizeProviderErrorMessage(verifyOut.error, "Payment has not been verified by Flutterwave yet."),
+      };
+    }
   }
 
   if (tx.status === "pending" || tx.status === "processing") {
@@ -2804,6 +2931,8 @@ export async function refundPaymentTransaction(params: {
   reason: string;
   amount?: number;
   idempotencyKey?: string;
+  fetchImpl?: PaymentFetchLike;
+  timeoutMs?: number;
 }): Promise<{
   ok: boolean;
   statusCode: number;
@@ -2906,42 +3035,63 @@ export async function refundPaymentTransaction(params: {
       };
     }
     try {
-      const res = await fetch(`https://api.flutterwave.com/v3/transactions/${flwTxId}/refund`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${flwKey}`,
-          "Content-Type": "application/json",
+      const fetchOut = await fetchFlutterwaveWithTimeout(
+        `https://api.flutterwave.com/v3/transactions/${flwTxId}/refund`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${flwKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            amount: clampedTxAmt,
+            comments: cleanReason,
+          }),
         },
-        body: JSON.stringify({
-          amount: clampedTxAmt,
-          comments: cleanReason,
-        }),
-      });
+        { fetchImpl: params.fetchImpl, timeoutMs: params.timeoutMs },
+      );
+      if ("error" in fetchOut) {
+        appendAudit(
+          params.adminEmail,
+          fetchOut.isTimeout ? "REFUND_TIMEOUT" : "REFUND_NETWORK_ERROR",
+          tx.txRef,
+          "flutterwave",
+          "error",
+          `${fetchOut.error} Transaction status unchanged.`,
+        );
+        return {
+          ok: false,
+          statusCode: fetchOut.isTimeout ? 504 : 502,
+          error: `${fetchOut.error} Refund was NOT marked successful.`,
+        };
+      }
+      const res = fetchOut.response;
       const json = (await res.json()) as {
         status?: string;
         message?: string;
         data?: { id?: number | string; status?: string };
       };
       if (!res.ok || json.status !== "success") {
+        const safeMsg = sanitizeProviderErrorMessage(json.message, `HTTP ${res.status}`);
         appendAudit(
           params.adminEmail,
           "REFUND_PROVIDER_REJECTED",
           tx.txRef,
           "flutterwave",
           "failed",
-          `Flutterwave refund API rejected refund (${res.status}): ${json.message || "unknown error"}. Status unchanged.`,
+          `Flutterwave refund API rejected refund (${res.status}): ${safeMsg}. Status unchanged.`,
         );
         return {
           ok: false,
           statusCode: 502,
-          error: `Flutterwave did not confirm the refund: ${json.message || `HTTP ${res.status}`}. Transaction status remains unchanged.`,
+          error: `Flutterwave did not confirm the refund: ${safeMsg}. Transaction status remains unchanged.`,
         };
       }
       providerRefundId = json.data?.id ? String(json.data.id) : undefined;
       refundMode = "provider_sandbox";
       refundStatus = "confirmed";
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Network error";
+      const msg = sanitizeProviderErrorMessage(err instanceof Error ? err.message : "Network error", "Network error");
       appendAudit(
         params.adminEmail,
         "REFUND_NETWORK_ERROR",
@@ -3027,11 +3177,12 @@ export async function refundPaymentTransaction(params: {
 export async function testGatewayConnection(
   providerId: PaymentProviderId,
   adminEmail: string,
+  options?: { fetchImpl?: PaymentFetchLike; timeoutMs?: number },
 ): Promise<{
   ok: boolean;
   providerId: PaymentProviderId;
   mode: "provider_sandbox" | "test_sandbox_harness" | "not_configured";
-  status: "connected_sandbox" | "harness_only" | "awaiting_merchant_approval" | "auth_failed" | "network_error" | "blocked_live_key";
+  status: "connected_sandbox" | "harness_only" | "awaiting_merchant_approval" | "auth_failed" | "network_error" | "timeout" | "blocked_live_key";
   latencyMs: number;
   message: string;
   checkedAt: string;
@@ -3076,22 +3227,48 @@ export async function testGatewayConnection(
       checkedAt,
     };
   }
-  try {
-    const res = await fetch("https://api.flutterwave.com/v3/balances", {
+  const fetchOut = await fetchFlutterwaveWithTimeout(
+    "https://api.flutterwave.com/v3/balances",
+    {
       method: "GET",
       headers: { Authorization: `Bearer ${flwKey}` },
-    });
+    },
+    options,
+  );
+  if ("error" in fetchOut) {
+    const latencyMs = Date.now() - started;
+    appendAudit(
+      adminEmail,
+      "GATEWAY_TEST",
+      "PROVIDER_CONFIG",
+      "flutterwave",
+      fetchOut.isTimeout ? "timeout" : "network_error",
+      fetchOut.error,
+    );
+    return {
+      ok: false,
+      providerId,
+      mode: "provider_sandbox",
+      status: fetchOut.isTimeout ? "timeout" : "network_error",
+      latencyMs,
+      message: fetchOut.error,
+      checkedAt,
+    };
+  }
+  try {
+    const res = fetchOut.response;
     const json = (await res.json()) as { status?: string; message?: string };
     const latencyMs = Date.now() - started;
     if (!res.ok || json.status !== "success") {
-      appendAudit(adminEmail, "GATEWAY_TEST", "PROVIDER_CONFIG", "flutterwave", "auth_failed", `Flutterwave connection failed (HTTP ${res.status}): ${json.message || "invalid credentials"}`);
+      const safeMsg = sanitizeProviderErrorMessage(json.message, "invalid credentials");
+      appendAudit(adminEmail, "GATEWAY_TEST", "PROVIDER_CONFIG", "flutterwave", "auth_failed", `Flutterwave connection failed (HTTP ${res.status}): ${safeMsg}`);
       return {
         ok: false,
         providerId,
         mode: "provider_sandbox",
         status: "auth_failed",
         latencyMs,
-        message: `Flutterwave Sandbox authentication failed (HTTP ${res.status}): ${json.message || "Check FLW_SECRET_KEY."}`,
+        message: `Flutterwave Sandbox authentication failed (HTTP ${res.status}): ${safeMsg}`,
         checkedAt,
       };
     }
@@ -3110,7 +3287,7 @@ export async function testGatewayConnection(
     };
   } catch (err: unknown) {
     const latencyMs = Date.now() - started;
-    const msg = err instanceof Error ? err.message : "Network error";
+    const msg = sanitizeProviderErrorMessage(err instanceof Error ? err.message : "Network error", "Invalid response");
     return {
       ok: false,
       providerId,
@@ -3501,7 +3678,10 @@ export function getAdminPaymentOverview(filters?: {
  * Fails closed when FLW_SECRET_KEY is missing or non-test in TEST MODE.
  * Never fabricates recurring billing capability when the merchant account has no plan.
  */
-export async function listFlutterwavePaymentPlans(): Promise<{
+export async function listFlutterwavePaymentPlans(options?: {
+  fetchImpl?: PaymentFetchLike;
+  timeoutMs?: number;
+}): Promise<{
   ok: boolean;
   statusCode: number;
   recurringSupportedByRuntime: boolean;
@@ -3527,11 +3707,25 @@ export async function listFlutterwavePaymentPlans(): Promise<{
       message: "Non-test Flutterwave secret key blocked while OGS Market is in TEST MODE.",
     };
   }
-  try {
-    const res = await fetch("https://api.flutterwave.com/v3/payment-plans", {
+  const fetchOut = await fetchFlutterwaveWithTimeout(
+    "https://api.flutterwave.com/v3/payment-plans",
+    {
       method: "GET",
       headers: { Authorization: `Bearer ${flwKey}` },
-    });
+    },
+    options,
+  );
+  if ("error" in fetchOut) {
+    return {
+      ok: false,
+      statusCode: fetchOut.isTimeout ? 504 : 502,
+      recurringSupportedByRuntime: false,
+      plans: [],
+      message: fetchOut.error,
+    };
+  }
+  try {
+    const res = fetchOut.response;
     const json = (await res.json()) as {
       status?: string;
       message?: string;
@@ -3543,7 +3737,7 @@ export async function listFlutterwavePaymentPlans(): Promise<{
         statusCode: 502,
         recurringSupportedByRuntime: false,
         plans: [],
-        message: `Flutterwave /v3/payment-plans returned HTTP ${res.status}: ${json.message || "Unable to fetch plans."}`,
+        message: `Flutterwave /v3/payment-plans returned HTTP ${res.status}: ${sanitizeProviderErrorMessage(json.message, "Unable to fetch plans.")}`,
       };
     }
     const plans = (Array.isArray(json.data) ? json.data : [])
@@ -3569,7 +3763,7 @@ export async function listFlutterwavePaymentPlans(): Promise<{
       statusCode: 502,
       recurringSupportedByRuntime: false,
       plans: [],
-      message: `Unable to reach Flutterwave payment plans API: ${err instanceof Error ? err.message : "Network error"}.`,
+      message: `Unable to reach Flutterwave payment plans API: ${sanitizeProviderErrorMessage(err instanceof Error ? err.message : "Network error", "Invalid response")}.`,
     };
   }
 }
@@ -3581,6 +3775,8 @@ export async function createFlutterwavePaymentPlan(params: {
   interval: "daily" | "weekly" | "monthly" | "quarterly" | "yearly";
   duration?: number;
   adminEmail: string;
+  fetchImpl?: PaymentFetchLike;
+  timeoutMs?: number;
 }): Promise<{
   ok: boolean;
   statusCode: number;
@@ -3608,8 +3804,9 @@ export async function createFlutterwavePaymentPlan(params: {
   if (!Number.isFinite(params.amount) || params.amount <= 0) {
     return { ok: false, statusCode: 400, error: "Plan amount must be a positive number." };
   }
-  try {
-    const res = await fetch("https://api.flutterwave.com/v3/payment-plans", {
+  const fetchOut = await fetchFlutterwaveWithTimeout(
+    "https://api.flutterwave.com/v3/payment-plans",
+    {
       method: "POST",
       headers: {
         Authorization: `Bearer ${flwKey}`,
@@ -3624,25 +3821,37 @@ export async function createFlutterwavePaymentPlan(params: {
           ? { duration: params.duration }
           : {}),
       }),
-    });
+    },
+    { fetchImpl: params.fetchImpl, timeoutMs: params.timeoutMs },
+  );
+  if ("error" in fetchOut) {
+    return {
+      ok: false,
+      statusCode: fetchOut.isTimeout ? 504 : 502,
+      error: fetchOut.error,
+    };
+  }
+  try {
+    const res = fetchOut.response;
     const json = (await res.json()) as {
       status?: string;
       message?: string;
       data?: { id?: number; name?: string; amount?: number; currency?: string; interval?: string; status?: string };
     };
     if (!res.ok || json.status !== "success" || !json.data?.id) {
+      const safeMsg = sanitizeProviderErrorMessage(json.message, `HTTP ${res.status}`);
       appendAudit(
         params.adminEmail,
         "FLW_PLAN_CREATE_FAILED",
         params.name,
         "flutterwave",
         `http_${res.status}`,
-        `Flutterwave failed to create recurring plan (${params.currency} ${params.amount}/${params.interval}): ${json.message || "unknown error"}.`,
+        `Flutterwave failed to create recurring plan (${params.currency} ${params.amount}/${params.interval}): ${safeMsg}.`,
       );
       return {
         ok: false,
         statusCode: 502,
-        error: `Flutterwave rejected recurring plan creation: ${json.message || `HTTP ${res.status}`}.`,
+        error: `Flutterwave rejected recurring plan creation: ${safeMsg}.`,
       };
     }
     const plan = {
@@ -3666,7 +3875,7 @@ export async function createFlutterwavePaymentPlan(params: {
     return {
       ok: false,
       statusCode: 502,
-      error: `Unable to reach Flutterwave API: ${err instanceof Error ? err.message : "Network error"}.`,
+      error: `Unable to reach Flutterwave API: ${sanitizeProviderErrorMessage(err instanceof Error ? err.message : "Network error", "Invalid response")}.`,
     };
   }
 }

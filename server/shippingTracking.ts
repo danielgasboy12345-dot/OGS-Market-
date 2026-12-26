@@ -32,6 +32,67 @@ import { isEphemeralTmpAllowed } from "./durableCoordinator.ts";
 
 export type TargetShippingCountryCode = "NG" | "CA" | "US" | "GB" | "GH";
 
+export type ProviderIntegrationStatus =
+  | "not_configured"
+  | "configured_unverified"
+  | "verified"
+  | "degraded"
+  | "unavailable";
+
+type TrackedProviderId = "cjdropshipping" | "ship24" | "fedex";
+
+const providerHealthState: Record<
+  TrackedProviderId,
+  { state?: "verified" | "degraded" | "unavailable"; lastVerifiedAt?: string; lastCheckedAt?: string; lastReason?: string }
+> = {
+  cjdropshipping: {},
+  ship24: {},
+  fedex: {},
+};
+
+function sanitizeShippingErrorText(raw: unknown, fallback: string): string {
+  const cleaned = String(raw || "").replace(/[\r\n\t]+/g, " ").trim();
+  if (!cleaned) return fallback;
+  return cleaned
+    .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, "Bearer [REDACTED]")
+    .replace(/CJ-Access-Token:\s*[^\s,;]+/gi, "CJ-Access-Token: [REDACTED]")
+    .replace(/\b(?:s24|cj|fedex)_[A-Za-z0-9_\-]{8,}\b/gi, "[REDACTED_KEY]")
+    .slice(0, 220);
+}
+
+function recordProviderHealth(
+  provider: TrackedProviderId,
+  state: "verified" | "degraded" | "unavailable",
+  reason?: string,
+): void {
+  const now = new Date().toISOString();
+  providerHealthState[provider] = {
+    state,
+    lastCheckedAt: now,
+    lastVerifiedAt: state === "verified" ? now : providerHealthState[provider].lastVerifiedAt,
+    lastReason: reason ? sanitizeShippingErrorText(reason, "") : undefined,
+  };
+}
+
+export function resetProviderHealthForTesting(): void {
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    throw new Error("Provider health reset is forbidden in production.");
+  }
+  providerHealthState.cjdropshipping = {};
+  providerHealthState.ship24 = {};
+  providerHealthState.fedex = {};
+}
+
+function resolveIntegrationStatus(
+  provider: TrackedProviderId,
+  configured: boolean,
+  unavailableOverride?: boolean,
+): ProviderIntegrationStatus {
+  if (!configured) return "not_configured";
+  if (unavailableOverride) return "unavailable";
+  return providerHealthState[provider].state || "configured_unverified";
+}
+
 export interface TargetCountryMetadata {
   code: TargetShippingCountryCode;
   name: string;
@@ -168,6 +229,7 @@ export interface Ship24TrackingResult {
     | "invalid_tracking_number"
     | "not_configured"
     | "quota_exhausted"
+    | "quota_persistence_unavailable"
     | "rate_limited"
     | "provider_error"
     | "timeout";
@@ -216,10 +278,43 @@ function defaultCacheStore(): Ship24CacheStore {
   };
 }
 
-let cacheStore: Ship24CacheStore = defaultCacheStore();
+function loadLocalCacheStore(): Ship24CacheStore {
+  if (!isEphemeralTmpAllowed()) {
+    return defaultCacheStore();
+  }
+  try {
+    if (!fs.existsSync(CACHE_FILE)) return defaultCacheStore();
+    const raw = JSON.parse(fs.readFileSync(CACHE_FILE, "utf8")) as Partial<Ship24CacheStore>;
+    const curMonth = currentMonthKey();
+    if (!raw || typeof raw !== "object" || !raw.entries || typeof raw.entries !== "object") {
+      return defaultCacheStore();
+    }
+    if (raw.monthKey !== curMonth) {
+      return defaultCacheStore();
+    }
+    const used = Number(raw.monthlyCreatesUsed);
+    return {
+      monthKey: curMonth,
+      monthlyCreatesUsed: Number.isFinite(used) && used >= 0 ? Math.floor(used) : 0,
+      entries: raw.entries,
+    };
+  } catch {
+    return defaultCacheStore();
+  }
+}
+
+let cacheStore: Ship24CacheStore = loadLocalCacheStore();
+let cacheHydratedFromDurable = false;
+
+export function getShip24QuotaPersistenceMode(): "durable_firestore" | "ephemeral_local_file" | "unpersisted_memory" {
+  if (isDurableFirestoreReady()) return "durable_firestore";
+  if (isEphemeralTmpAllowed()) return "ephemeral_local_file";
+  return "unpersisted_memory";
+}
 
 function saveCacheStore(): void {
-  // Keep cache bounded to 100 tracking records so snapshot stays tiny in Firestore
+  // Keep cache bounded to 100 tracking records so snapshot stays tiny in Firestore.
+  // Note: `monthlyCreatesUsed` is stored separately and is NEVER decremented on record eviction.
   const keys = Object.keys(cacheStore.entries);
   if (keys.length > 100) {
     keys
@@ -251,14 +346,16 @@ registerDurableHydrator(async () => {
       snap.monthKey === curMonth
         ? { monthKey: snap.monthKey, monthlyCreatesUsed: Number(snap.monthlyCreatesUsed || 0), entries: snap.entries }
         : defaultCacheStore();
+    cacheHydratedFromDurable = true;
   }
 });
 
-export function resetShip24CacheForTesting(): void {
+export function resetShip24CacheForTesting(options?: { reloadFromDisk?: boolean }): void {
   if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
     throw new Error("Cache reset is forbidden in production.");
   }
-  cacheStore = defaultCacheStore();
+  cacheStore = options?.reloadFromDisk ? loadLocalCacheStore() : defaultCacheStore();
+  cacheHydratedFromDurable = false;
 }
 
 export function getShip24MonthlyLimit(): number {
@@ -272,26 +369,41 @@ export function getShip24IntegrationStatus() {
   const curMonth = currentMonthKey();
   const used = cacheStore.monthKey === curMonth ? cacheStore.monthlyCreatesUsed : 0;
   const monthlyLimit = getShip24MonthlyLimit();
+  const persistenceMode = getShip24QuotaPersistenceMode();
+  const isQuotaExhausted = configured && used >= monthlyLimit;
+  const integrationStatus: ProviderIntegrationStatus = !configured
+    ? "not_configured"
+    : isQuotaExhausted || persistenceMode === "unpersisted_memory"
+      ? "degraded"
+      : resolveIntegrationStatus("ship24", configured);
+
   return {
     id: "ship24",
     name: "Ship24 Universal Tracking",
     configured,
-    integrationStatus: !configured
-      ? ("awaiting_api_credentials" as const)
-      : used >= monthlyLimit
-        ? ("quota_exhausted" as const)
-        : ("live_connected" as const),
+    integrationStatus,
+    webhookSupported: false,
+    webhookDeferralReason:
+      "Deferred: requires SHIP24_WEBHOOK_SECRET (Bearer token), a verified public HTTPS webhook endpoint, and Ship24 dashboard setup before enabling.",
+    quotaPersistenceMode: persistenceMode,
+    durableHydrated: cacheHydratedFromDurable,
+    lastVerifiedAt: providerHealthState.ship24.lastVerifiedAt,
+    lastCheckedAt: providerHealthState.ship24.lastCheckedAt,
     freeTierVerifiedDate: "2026-12-25",
     freeTierLimitNote: "Free tier: 10 shipments/month ($0, no credit card, hard stop at quota, webhooks included).",
     monthlyQuotaUsed: used,
     monthlyQuotaLimit: monthlyLimit,
     supportsDhlAndUps: true,
     supportedTargetCountries: ["NG", "CA", "US", "GB", "GH"] as TargetShippingCountryCode[],
-    missingRequirement: configured
-      ? used >= monthlyLimit
+    missingRequirement: !configured
+      ? "Optional: Add SHIP24_API_KEY in server environment variables to track DHL, UPS, and other parcels when a genuine tracking number exists."
+      : isQuotaExhausted
         ? `Monthly Ship24 quota reached (${used}/${monthlyLimit}). Waiting for next UTC month reset or approved upgrade.`
-        : "SHIP24_API_KEY configured (server-side only). Tracks DHL, UPS, and other parcels without direct carrier accounts."
-      : "Optional: Add SHIP24_API_KEY in server environment variables to track DHL, UPS, and other parcels when a genuine tracking number exists.",
+        : persistenceMode === "unpersisted_memory"
+          ? "Durable Firestore is unavailable in this production environment; new Ship24 tracker creation is paused to prevent unsafe monthly quota resets."
+          : integrationStatus === "verified"
+            ? "SHIP24_API_KEY verified (server-side only). Tracks DHL, UPS, and other parcels within monthly quota."
+            : "SHIP24_API_KEY configured (unverified until first approved tracking check). Tracks DHL, UPS, and other parcels without direct carrier accounts.",
   };
 }
 
@@ -367,9 +479,26 @@ export async function trackParcelWithShip24(params: {
     };
   }
 
+  // Fail closed in production/Vercel when durable Firestore is unavailable so restarts cannot reset the free-tier quota
+  const persistenceMode = getShip24QuotaPersistenceMode();
+  if (!cachedEntry && persistenceMode === "unpersisted_memory") {
+    recordProviderHealth("ship24", "degraded", "Durable Firestore unavailable for Ship24 monthly quota tracking.");
+    return {
+      ok: false,
+      status: "quota_persistence_unavailable",
+      provider: "ship24",
+      cached: false,
+      trackingNumber,
+      events: [],
+      message: "Ship24 tracking paused: durable quota storage is unavailable in production, preventing unsafe monthly quota resets.",
+      checkedAt,
+    };
+  }
+
   const limit = getShip24MonthlyLimit();
   // Creating a *new* tracker consumes 1 shipment from the monthly quota
   if (!cachedEntry && cacheStore.monthlyCreatesUsed >= limit) {
+    recordProviderHealth("ship24", "degraded", "Monthly quota reached.");
     return {
       ok: false,
       status: "quota_exhausted",
@@ -381,6 +510,9 @@ export async function trackParcelWithShip24(params: {
       checkedAt,
     };
   }
+
+  // Note: Inbound Ship24 webhook receiver is intentionally DEFERRED until SHIP24_WEBHOOK_SECRET
+  // and a verified public HTTPS endpoint are configured and approved.
 
   const fetchFn: FetchLike = params.fetchImpl || fetch;
   const timeoutMs = Math.max(1000, Math.min(12_000, params.timeoutMs ?? 6000));
@@ -409,6 +541,7 @@ export async function trackParcelWithShip24(params: {
     clearTimeout(timer);
 
     if (res.status === 429) {
+      recordProviderHealth("ship24", "degraded", "Rate limited (HTTP 429).");
       return {
         ok: false,
         status: "rate_limited",
@@ -424,6 +557,7 @@ export async function trackParcelWithShip24(params: {
     if (res.status === 402 || res.status === 403) {
       const lowerBody = (await res.text().catch(() => "")).toLowerCase();
       const isQuota = res.status === 402 || lowerBody.includes("quota") || lowerBody.includes("limit");
+      recordProviderHealth("ship24", isQuota ? "degraded" : "unavailable", isQuota ? "Quota exhausted." : "Auth failed.");
       return {
         ok: false,
         status: isQuota ? "quota_exhausted" : "provider_error",
@@ -536,6 +670,7 @@ export async function trackParcelWithShip24(params: {
     };
     saveCacheStore();
 
+    recordProviderHealth("ship24", "verified");
     return {
       ok: events.length > 0,
       status: events.length > 0 ? "found" : "not_found",
@@ -555,6 +690,7 @@ export async function trackParcelWithShip24(params: {
   } catch (err: unknown) {
     clearTimeout(timer);
     const isAbort = err instanceof Error && err.name === "AbortError";
+    recordProviderHealth("ship24", "degraded", isAbort ? "Timeout." : "Network error.");
     return {
       ok: false,
       status: isAbort ? "timeout" : "provider_error",
@@ -571,8 +707,440 @@ export async function trackParcelWithShip24(params: {
 }
 
 // ============================================================================
-// FedEx REST API OAuth 2.0 Readiness (Meter Number Deprecated in REST API)
+// FedEx REST API OAuth 2.0 — Sandbox ONLY (Meter Number Deprecated)
+// Defaults strictly to https://apis-sandbox.fedex.com.
+// NEVER creates shipments, purchases labels, or hits production endpoints.
 // ============================================================================
+
+const FEDEX_SANDBOX_BASE_URL = "https://apis-sandbox.fedex.com";
+let cachedFedExToken: { token: string; expiresAtMs: number } | null = null;
+
+export function clearFedExTokenCacheForTesting(): void {
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    throw new Error("FedEx token cache reset is forbidden in production.");
+  }
+  cachedFedExToken = null;
+}
+
+export interface FedExSandboxRateOption {
+  serviceType: string;
+  serviceName: string;
+  totalNetCharge: number;
+  currency: string;
+  deliveryTimestamp?: string;
+  quoteSource: "fedex_sandbox_api";
+}
+
+export interface FedExTrackingResult {
+  ok: boolean;
+  status:
+    | "found"
+    | "not_found"
+    | "invalid_tracking_number"
+    | "not_configured"
+    | "production_blocked"
+    | "rate_limited"
+    | "provider_error"
+    | "timeout";
+  provider: "fedex_sandbox";
+  trackingNumber?: string;
+  latestStatus?: string;
+  events: NormalizedTrackingEvent[];
+  message: string;
+  checkedAt: string;
+}
+
+async function getFedExSandboxOAuthToken(params: {
+  apiKey: string;
+  secretKey: string;
+  timeoutMs: number;
+  fetchFn: FetchLike;
+  useCache: boolean;
+}): Promise<{ ok: true; token: string } | { ok: false; code: string; reason: string }> {
+  if (params.useCache && cachedFedExToken && Date.now() < cachedFedExToken.expiresAtMs - 60_000) {
+    return { ok: true, token: cachedFedExToken.token };
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), params.timeoutMs);
+  try {
+    const body = new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: params.apiKey,
+      client_secret: params.secretKey,
+    }).toString();
+    const res = await params.fetchFn(`${FEDEX_SANDBOX_BASE_URL}/oauth/token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body,
+      redirect: "error",
+      signal: ctrl.signal,
+    });
+    if (res.status === 429) {
+      recordProviderHealth("fedex", "degraded", "FedEx sandbox OAuth rate limited (HTTP 429).");
+      return { ok: false, code: "FEDEX_RATE_LIMITED", reason: "FedEx sandbox rate limit reached during OAuth (HTTP 429)." };
+    }
+    if (!res.ok) {
+      recordProviderHealth("fedex", "unavailable", `FedEx sandbox OAuth rejected (HTTP ${res.status}).`);
+      return { ok: false, code: "FEDEX_AUTH_FAILED", reason: `FedEx sandbox authentication failed (HTTP ${res.status}).` };
+    }
+    const json = (await res.json()) as { access_token?: string; expires_in?: number };
+    const token = String(json.access_token || "").trim();
+    if (!token) {
+      recordProviderHealth("fedex", "unavailable", "FedEx sandbox OAuth did not return an access token.");
+      return { ok: false, code: "FEDEX_AUTH_INVALID", reason: "FedEx sandbox did not return an OAuth access token." };
+    }
+    if (params.useCache) {
+      const ttlSec = Number.isFinite(Number(json.expires_in)) && Number(json.expires_in) > 120 ? Number(json.expires_in) : 3600;
+      cachedFedExToken = { token, expiresAtMs: Date.now() + ttlSec * 1000 };
+    }
+    recordProviderHealth("fedex", "verified");
+    return { ok: true, token };
+  } catch (err: unknown) {
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    recordProviderHealth("fedex", "degraded", isAbort ? "FedEx sandbox OAuth timeout." : "FedEx sandbox OAuth network error.");
+    return {
+      ok: false,
+      code: isAbort ? "FEDEX_TIMEOUT" : "FEDEX_NETWORK_ERROR",
+      reason: isAbort
+        ? "FedEx sandbox OAuth request timed out."
+        : "Unable to reach FedEx sandbox OAuth service.",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function quoteFedExSandboxRates(params: {
+  shipperCountryCode: string;
+  shipperPostalCode?: string;
+  recipientCountryCode: TargetShippingCountryCode;
+  recipientPostalCode?: string;
+  weightKg: number;
+  lengthCm?: number;
+  widthCm?: number;
+  heightCm?: number;
+  timeoutMs?: number;
+  fetchImpl?: FetchLike;
+}): Promise<
+  | { available: true; environment: "sandbox"; destinationCountry: TargetShippingCountryCode; options: FedExSandboxRateOption[] }
+  | { available: false; code: string; reason: string }
+> {
+  const apiKey = (process.env.FEDEX_API_KEY || "").trim();
+  const secretKey = (process.env.FEDEX_SECRET_KEY || "").trim();
+  const accountNumber = (process.env.FEDEX_ACCOUNT_NUMBER || "").trim();
+  const envMode = (process.env.FEDEX_ENV || "sandbox").trim().toLowerCase();
+
+  if (envMode === "production") {
+    return {
+      available: false,
+      code: "FEDEX_PRODUCTION_BLOCKED",
+      reason: "FedEx production endpoint is disabled during sandbox verification. Set FEDEX_ENV=sandbox.",
+    };
+  }
+  if (!apiKey || !secretKey || apiKey.startsWith("MY_") || secretKey.startsWith("MY_")) {
+    return {
+      available: false,
+      code: "FEDEX_NOT_CONFIGURED",
+      reason: "Shipping quotation unavailable: optional FEDEX_API_KEY and FEDEX_SECRET_KEY are not both configured.",
+    };
+  }
+  const dest = normalizeShippingCountryCode(params.recipientCountryCode);
+  if (!dest) {
+    return {
+      available: false,
+      code: "UNSUPPORTED_COUNTRY",
+      reason: `Shipping quotation unavailable: unsupported destination country (${params.recipientCountryCode}).`,
+    };
+  }
+  const weightKg = Number(params.weightKg);
+  if (!Number.isFinite(weightKg) || weightKg <= 0 || weightKg > 150) {
+    return { available: false, code: "INVALID_WEIGHT", reason: "Package weight must be between 0 and 150 kg." };
+  }
+
+  const fetchFn: FetchLike = params.fetchImpl || fetch;
+  const timeoutMs = Math.max(25, Math.min(12_000, params.timeoutMs ?? 8000));
+  const auth = await getFedExSandboxOAuthToken({
+    apiKey,
+    secretKey,
+    timeoutMs,
+    fetchFn,
+    useCache: !params.fetchImpl,
+  });
+  if (!auth.ok) {
+    return { available: false, code: auth.code, reason: `Shipping quotation unavailable: ${auth.reason}` };
+  }
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const shipperIso = params.shipperCountryCode.trim().toUpperCase().slice(0, 2) || "US";
+    const ratePayload: Record<string, unknown> = {
+      ...(accountNumber ? { accountNumber: { value: accountNumber } } : {}),
+      requestedShipment: {
+        shipper: {
+          address: {
+            countryCode: shipperIso,
+            ...(params.shipperPostalCode ? { postalCode: String(params.shipperPostalCode).trim().slice(0, 20) } : {}),
+          },
+        },
+        recipient: {
+          address: {
+            countryCode: dest,
+            ...(params.recipientPostalCode ? { postalCode: String(params.recipientPostalCode).trim().slice(0, 20) } : {}),
+          },
+        },
+        pickupType: "DROPOFF_AT_FEDEX_LOCATION",
+        rateRequestType: accountNumber ? ["ACCOUNT", "LIST"] : ["LIST"],
+        requestedPackageLineItems: [
+          {
+            weight: { units: "KG", value: Number(weightKg.toFixed(2)) },
+            ...(params.lengthCm && params.widthCm && params.heightCm
+              ? {
+                  dimensions: {
+                    length: Math.max(1, Math.round(params.lengthCm)),
+                    width: Math.max(1, Math.round(params.widthCm)),
+                    height: Math.max(1, Math.round(params.heightCm)),
+                    units: "CM",
+                  },
+                }
+              : {}),
+          },
+        ],
+      },
+    };
+
+    const res = await fetchFn(`${FEDEX_SANDBOX_BASE_URL}/rate/v1/rates/quotes`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${auth.token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(ratePayload),
+      redirect: "error",
+      signal: ctrl.signal,
+    });
+    if (res.status === 429) {
+      recordProviderHealth("fedex", "degraded", "FedEx sandbox rate limit (HTTP 429).");
+      return { available: false, code: "FEDEX_RATE_LIMITED", reason: "Shipping quotation unavailable: FedEx sandbox rate limit reached (HTTP 429)." };
+    }
+    if (!res.ok) {
+      recordProviderHealth("fedex", "degraded", `FedEx sandbox rate API HTTP ${res.status}.`);
+      return { available: false, code: "FEDEX_RATE_ERROR", reason: `Shipping quotation unavailable: FedEx sandbox rate API returned HTTP ${res.status}.` };
+    }
+
+    const json = (await res.json()) as {
+      output?: {
+        rateReplyDetails?: Array<{
+          serviceType?: string;
+          serviceName?: string;
+          operationalDetail?: { deliveryDate?: string };
+          ratedShipmentDetails?: Array<{
+            totalNetCharge?: number | string;
+            currency?: string;
+          }>;
+        }>;
+      };
+    };
+    const details = Array.isArray(json.output?.rateReplyDetails) ? json.output!.rateReplyDetails : [];
+    const options: FedExSandboxRateOption[] = [];
+    for (const row of details) {
+      const rateDetail = row.ratedShipmentDetails?.[0];
+      const charge = Number(rateDetail?.totalNetCharge);
+      const currency = String(rateDetail?.currency || "USD").toUpperCase().slice(0, 5);
+      const serviceName = String(row.serviceName || row.serviceType || "").trim().slice(0, 100);
+      if (!serviceName || !Number.isFinite(charge) || charge <= 0) continue;
+      options.push({
+        serviceType: String(row.serviceType || serviceName).slice(0, 60),
+        serviceName,
+        totalNetCharge: Number(charge.toFixed(2)),
+        currency,
+        ...(row.operationalDetail?.deliveryDate ? { deliveryTimestamp: String(row.operationalDetail.deliveryDate).slice(0, 40) } : {}),
+        quoteSource: "fedex_sandbox_api",
+      });
+    }
+    if (options.length === 0) {
+      return {
+        available: false,
+        code: "FEDEX_NO_OPTIONS",
+        reason: `Shipping quotation unavailable: FedEx sandbox returned no valid quotes to ${TARGET_SHIPPING_COUNTRIES[dest].name} (${dest}).`,
+      };
+    }
+    recordProviderHealth("fedex", "verified");
+    return { available: true, environment: "sandbox", destinationCountry: dest, options };
+  } catch (err: unknown) {
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    recordProviderHealth("fedex", "degraded", isAbort ? "FedEx sandbox rate timeout." : "FedEx sandbox rate network error.");
+    return {
+      available: false,
+      code: isAbort ? "FEDEX_TIMEOUT" : "FEDEX_NETWORK_ERROR",
+      reason: isAbort
+        ? "Shipping quotation unavailable: FedEx sandbox rate request timed out."
+        : "Shipping quotation unavailable: unable to reach FedEx sandbox rate API.",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function trackParcelWithFedExSandbox(params: {
+  trackingNumber: string;
+  timeoutMs?: number;
+  fetchImpl?: FetchLike;
+}): Promise<FedExTrackingResult> {
+  const checkedAt = new Date().toISOString();
+  const san = sanitizeTrackingNumber(params.trackingNumber);
+  if (!san.ok) {
+    return { ok: false, status: "invalid_tracking_number", provider: "fedex_sandbox", events: [], message: san.error, checkedAt };
+  }
+  const trackingNumber = san.value;
+  const envMode = (process.env.FEDEX_ENV || "sandbox").trim().toLowerCase();
+  if (envMode === "production") {
+    return {
+      ok: false,
+      status: "production_blocked",
+      provider: "fedex_sandbox",
+      trackingNumber,
+      events: [],
+      message: "FedEx production endpoint is disabled during sandbox verification. Set FEDEX_ENV=sandbox.",
+      checkedAt,
+    };
+  }
+  const apiKey = (process.env.FEDEX_API_KEY || "").trim();
+  const secretKey = (process.env.FEDEX_SECRET_KEY || "").trim();
+  if (!apiKey || !secretKey || apiKey.startsWith("MY_") || secretKey.startsWith("MY_")) {
+    return {
+      ok: false,
+      status: "not_configured",
+      provider: "fedex_sandbox",
+      trackingNumber,
+      events: [],
+      message: "Tracking unavailable: optional FEDEX_API_KEY and FEDEX_SECRET_KEY are not both configured.",
+      checkedAt,
+    };
+  }
+
+  const fetchFn: FetchLike = params.fetchImpl || fetch;
+  const timeoutMs = Math.max(25, Math.min(12_000, params.timeoutMs ?? 8000));
+  const auth = await getFedExSandboxOAuthToken({
+    apiKey,
+    secretKey,
+    timeoutMs,
+    fetchFn,
+    useCache: !params.fetchImpl,
+  });
+  if (!auth.ok) {
+    return {
+      ok: false,
+      status: auth.code === "FEDEX_RATE_LIMITED" ? "rate_limited" : auth.code === "FEDEX_TIMEOUT" ? "timeout" : "provider_error",
+      provider: "fedex_sandbox",
+      trackingNumber,
+      events: [],
+      message: auth.reason,
+      checkedAt,
+    };
+  }
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetchFn(`${FEDEX_SANDBOX_BASE_URL}/track/v1/trackingnumbers`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${auth.token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        includeDetailedScans: true,
+        trackingInfo: [{ trackingNumberInfo: { trackingNumber } }],
+      }),
+      redirect: "error",
+      signal: ctrl.signal,
+    });
+    if (res.status === 429) {
+      recordProviderHealth("fedex", "degraded", "FedEx sandbox tracking rate limit (HTTP 429).");
+      return { ok: false, status: "rate_limited", provider: "fedex_sandbox", trackingNumber, events: [], message: "FedEx sandbox rate limit reached (HTTP 429).", checkedAt };
+    }
+    if (!res.ok) {
+      recordProviderHealth("fedex", "degraded", `FedEx sandbox tracking HTTP ${res.status}.`);
+      return { ok: false, status: "provider_error", provider: "fedex_sandbox", trackingNumber, events: [], message: `FedEx sandbox tracking API returned HTTP ${res.status}.`, checkedAt };
+    }
+
+    const json = (await res.json()) as {
+      output?: {
+        completeTrackResults?: Array<{
+          trackResults?: Array<{
+            latestStatusDetail?: { description?: string; statusByLocale?: string; code?: string };
+            scanEvents?: Array<{
+              date?: string;
+              eventDescription?: string;
+              derivedStatus?: string;
+              scanLocation?: { city?: string; countryCode?: string };
+            }>;
+          }>;
+        }>;
+      };
+    };
+    const trackResult = json.output?.completeTrackResults?.[0]?.trackResults?.[0];
+    const latestStatus = trackResult?.latestStatusDetail?.description || trackResult?.latestStatusDetail?.statusByLocale;
+    const rawScans = Array.isArray(trackResult?.scanEvents) ? trackResult!.scanEvents : [];
+    const events: NormalizedTrackingEvent[] = rawScans
+      .filter((e) => e && (e.eventDescription || e.derivedStatus))
+      .map((e, idx) => ({
+        eventId: `${trackingNumber}-fdx-${idx}`.slice(0, 80),
+        occurrenceDatetime: String(e.date || "").trim().slice(0, 40),
+        status: String(e.eventDescription || e.derivedStatus || "update").trim().slice(0, 160),
+        statusMilestone: String(e.derivedStatus || latestStatus || "in_transit").trim().slice(0, 60),
+        location: [e.scanLocation?.city, e.scanLocation?.countryCode].filter(Boolean).join(", ").slice(0, 120),
+        courierCode: "fedex",
+      }))
+      .sort((a, b) => (Date.parse(b.occurrenceDatetime) || 0) - (Date.parse(a.occurrenceDatetime) || 0));
+
+    if (!latestStatus && events.length === 0) {
+      return {
+        ok: false,
+        status: "not_found",
+        provider: "fedex_sandbox",
+        trackingNumber,
+        events: [],
+        message: "No tracking scans returned by FedEx sandbox for this number.",
+        checkedAt,
+      };
+    }
+
+    recordProviderHealth("fedex", "verified");
+    return {
+      ok: true,
+      status: "found",
+      provider: "fedex_sandbox",
+      trackingNumber,
+      latestStatus: latestStatus ? String(latestStatus).slice(0, 120) : undefined,
+      events,
+      message: events.length > 0 ? `Retrieved ${events.length} FedEx sandbox scan event(s).` : `FedEx sandbox status: ${latestStatus}.`,
+      checkedAt,
+    };
+  } catch (err: unknown) {
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    recordProviderHealth("fedex", "degraded", isAbort ? "FedEx sandbox tracking timeout." : "FedEx sandbox tracking network error.");
+    return {
+      ok: false,
+      status: isAbort ? "timeout" : "provider_error",
+      provider: "fedex_sandbox",
+      trackingNumber,
+      events: [],
+      message: isAbort
+        ? "Tracking unavailable: FedEx sandbox tracking request timed out."
+        : "Tracking unavailable: unable to reach FedEx sandbox tracking API.",
+      checkedAt,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function getFedExIntegrationStatus() {
   const apiKey = (process.env.FEDEX_API_KEY || "").trim();
@@ -580,37 +1148,49 @@ export function getFedExIntegrationStatus() {
   const accountNumber = (process.env.FEDEX_ACCOUNT_NUMBER || "").trim();
   const envMode = (process.env.FEDEX_ENV || "sandbox").trim().toLowerCase() === "production" ? "production" : "sandbox";
 
-  let status: "awaiting_api_credentials" | "missing_secret" | "configured_sandbox" | "configured_production";
+  let status: "not_configured" | "missing_secret" | "configured_sandbox" | "configured_production_blocked";
+  let integrationStatus: ProviderIntegrationStatus;
   let missingRequirement: string;
 
   if (!apiKey && !secretKey) {
-    status = "awaiting_api_credentials";
+    status = "not_configured";
+    integrationStatus = "not_configured";
     missingRequirement =
       "Optional: Add FEDEX_API_KEY + FEDEX_SECRET_KEY (and FEDEX_ACCOUNT_NUMBER for negotiated rates). Meter Number is deprecated in FedEx REST API.";
   } else if (apiKey && !secretKey) {
     status = "missing_secret";
+    integrationStatus = "unavailable";
     missingRequirement = "FEDEX_API_KEY is set, but FEDEX_SECRET_KEY is required for FedEx REST OAuth 2.0 token exchange.";
   } else if (!apiKey && secretKey) {
     status = "missing_secret";
+    integrationStatus = "unavailable";
     missingRequirement = "FEDEX_SECRET_KEY is set, but FEDEX_API_KEY (Client ID) is also required.";
+  } else if (envMode === "production") {
+    status = "configured_production_blocked";
+    integrationStatus = "unavailable";
+    missingRequirement = "FEDEX_ENV=production is blocked during sandbox verification. Set FEDEX_ENV=sandbox.";
   } else {
-    status = envMode === "production" ? "configured_production" : "configured_sandbox";
+    status = "configured_sandbox";
+    integrationStatus = resolveIntegrationStatus("fedex", true);
     missingRequirement = accountNumber
-      ? `FedEx REST OAuth credentials configured (${envMode}).`
-      : `FedEx REST OAuth configured (${envMode}). Add FEDEX_ACCOUNT_NUMBER for account-specific rate quotes.`;
+      ? integrationStatus === "verified"
+        ? "FedEx REST OAuth sandbox verified (apis-sandbox.fedex.com)."
+        : "FedEx REST OAuth credentials configured for sandbox (unverified until handshake succeeds)."
+      : "FedEx REST OAuth configured for sandbox (unverified). Add FEDEX_ACCOUNT_NUMBER for account-specific rate quotes.";
   }
 
   return {
     id: "fedex",
-    name: "FedEx REST API (OAuth 2.0)",
+    name: "FedEx REST API (Sandbox OAuth 2.0)",
     envMode,
+    sandboxBaseUrl: FEDEX_SANDBOX_BASE_URL,
     accountNumberConfigured: Boolean(accountNumber),
     meterNumberRequired: false,
-    integrationStatus:
-      status === "configured_production" || status === "configured_sandbox"
-        ? ("live_connected" as const)
-        : ("awaiting_api_credentials" as const),
+    shipmentCreationEnabled: false,
+    integrationStatus,
     detailStatus: status,
+    lastVerifiedAt: providerHealthState.fedex.lastVerifiedAt,
+    lastCheckedAt: providerHealthState.fedex.lastCheckedAt,
     missingRequirement,
   };
 }
@@ -684,6 +1264,7 @@ async function getCjAccessToken(params: {
     });
     clearTimeout(authTimer);
     if (!authRes.ok) {
+      recordProviderHealth("cjdropshipping", "unavailable", `CJ auth HTTP ${authRes.status}.`);
       return {
         ok: false,
         code: "CJ_AUTH_FAILED",
@@ -696,6 +1277,7 @@ async function getCjAccessToken(params: {
       data?: { accessToken?: string; accessTokenExpiryDate?: string };
     };
     if (authJson.code === 1600200) {
+      recordProviderHealth("cjdropshipping", "degraded", "CJ auth rate limited (code 1600200).");
       return {
         ok: false,
         code: "CJ_RATE_LIMITED",
@@ -704,6 +1286,7 @@ async function getCjAccessToken(params: {
     }
     const tok = String(authJson?.data?.accessToken || "").trim();
     if (!tok) {
+      recordProviderHealth("cjdropshipping", "unavailable", "CJ auth returned no access token.");
       return { ok: false, code: "CJ_AUTH_INVALID", reason: "CJdropshipping did not return an access token." };
     }
     if (params.useCache) {
@@ -712,10 +1295,12 @@ async function getCjAccessToken(params: {
         : Date.now() + 23 * 60 * 60 * 1000;
       cachedCjToken = { token: tok, expiresAtMs: Number.isFinite(expMs) ? expMs : Date.now() + 23 * 60 * 60 * 1000 };
     }
+    recordProviderHealth("cjdropshipping", "verified");
     return { ok: true, token: tok };
   } catch (err: unknown) {
     clearTimeout(authTimer);
     const isAbort = err instanceof Error && err.name === "AbortError";
+    recordProviderHealth("cjdropshipping", "degraded", isAbort ? "CJ auth timeout." : "CJ auth network error.");
     return {
       ok: false,
       code: isAbort ? "CJ_TIMEOUT" : "CJ_NETWORK_ERROR",
@@ -870,9 +1455,11 @@ export async function quoteCjDropshippingFreight(params: {
       };
     }
 
+    recordProviderHealth("cjdropshipping", "verified");
     return { available: true, destinationCountry: dest, options };
   } catch (err: unknown) {
     const isAbort = err instanceof Error && err.name === "AbortError";
+    recordProviderHealth("cjdropshipping", "degraded", isAbort ? "CJ freight timeout." : "CJ freight network error.");
     return {
       available: false,
       code: isAbort ? "CJ_TIMEOUT" : "CJ_NETWORK_ERROR",
@@ -1050,6 +1637,7 @@ export async function trackParcelWithCjDropshipping(params: {
       };
     }
 
+    recordProviderHealth("cjdropshipping", "verified");
     return {
       ok: true,
       status: "found",
@@ -1069,6 +1657,7 @@ export async function trackParcelWithCjDropshipping(params: {
   } catch (err: unknown) {
     clearTimeout(timer);
     const isAbort = err instanceof Error && err.name === "AbortError";
+    recordProviderHealth("cjdropshipping", "degraded", isAbort ? "CJ tracking timeout." : "CJ tracking network error.");
     return {
       ok: false,
       status: isAbort ? "timeout" : "provider_error",
@@ -1083,19 +1672,217 @@ export async function trackParcelWithCjDropshipping(params: {
   }
 }
 
+export interface CjProductVariantInfo {
+  vid: string;
+  variantSku?: string;
+  variantName: string;
+  variantKey?: string;
+  variantSellPriceUsd?: number;
+  variantWeightGrams?: number;
+}
+
+export interface CjProductInfo {
+  pid: string;
+  productSku?: string;
+  productNameEn: string;
+  productImage?: string;
+  categoryName?: string;
+  sellPriceUsd?: number;
+  productWeightGrams?: number;
+  variants: CjProductVariantInfo[];
+}
+
+export async function lookupCjDropshippingProduct(params: {
+  pid?: string;
+  productSku?: string;
+  keyword?: string;
+  pageNum?: number;
+  pageSize?: number;
+  timeoutMs?: number;
+  fetchImpl?: FetchLike;
+}): Promise<
+  | { ok: true; source: "cjdropshipping_api_v2"; products: CjProductInfo[] }
+  | { ok: false; code: string; reason: string }
+> {
+  const apiKey = (process.env.CJ_DROPSHIPPING_API_KEY || "").trim();
+  if (!apiKey || apiKey.startsWith("MY_")) {
+    return {
+      ok: false,
+      code: "CJ_NOT_CONFIGURED",
+      reason: "CJdropshipping product lookup unavailable: optional CJ_DROPSHIPPING_API_KEY is not configured on the server.",
+    };
+  }
+
+  const pid = String(params.pid || "").trim().slice(0, 80);
+  const productSku = String(params.productSku || "").trim().slice(0, 80);
+  const keyword = String(params.keyword || "").trim().slice(0, 100);
+  if (!pid && !productSku && !keyword) {
+    return {
+      ok: false,
+      code: "MISSING_QUERY",
+      reason: "Provide a CJ product pid, productSku, or keyword to look up product and variant IDs.",
+    };
+  }
+
+  const fetchFn: FetchLike = params.fetchImpl || fetch;
+  const timeoutMs = Math.max(25, Math.min(12_000, params.timeoutMs ?? 8000));
+  const auth = await getCjAccessToken({
+    apiKey,
+    timeoutMs,
+    fetchFn,
+    useCache: !params.fetchImpl,
+  });
+  if (!auth.ok) {
+    recordProviderHealth("cjdropshipping", auth.code === "CJ_RATE_LIMITED" || auth.code === "CJ_TIMEOUT" ? "degraded" : "unavailable", auth.reason);
+    return { ok: false, code: auth.code, reason: auth.reason };
+  }
+
+  let endpointUrl: string;
+  const isDetailQuery = Boolean(pid || productSku);
+  if (pid) {
+    endpointUrl = `https://developers.cjdropshipping.com/api2.0/v1/product/query?pid=${encodeURIComponent(pid)}`;
+  } else if (productSku) {
+    endpointUrl = `https://developers.cjdropshipping.com/api2.0/v1/product/query?productSku=${encodeURIComponent(productSku)}`;
+  } else {
+    const pageNum = Math.max(1, Math.floor(Number(params.pageNum || 1)));
+    const pageSize = Math.max(1, Math.min(20, Math.floor(Number(params.pageSize || 10))));
+    endpointUrl = `https://developers.cjdropshipping.com/api2.0/v1/product/list?productNameEn=${encodeURIComponent(keyword)}&pageNum=${pageNum}&pageSize=${pageSize}`;
+  }
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetchFn(endpointUrl, {
+      method: "GET",
+      headers: {
+        "Content-Type": "application/json",
+        "CJ-Access-Token": auth.token,
+      },
+      redirect: "error",
+      signal: ctrl.signal,
+    });
+    if (res.status === 429) {
+      recordProviderHealth("cjdropshipping", "degraded", "CJ product API rate limited (HTTP 429).");
+      return { ok: false, code: "CJ_RATE_LIMITED", reason: "CJdropshipping product rate limit reached (HTTP 429). Please retry shortly." };
+    }
+    if (!res.ok) {
+      recordProviderHealth("cjdropshipping", "degraded", `CJ product API HTTP ${res.status}.`);
+      return { ok: false, code: "CJ_PRODUCT_ERROR", reason: `CJdropshipping product API returned HTTP ${res.status}.` };
+    }
+
+    type RawVariant = {
+      vid?: string;
+      variantSku?: string;
+      variantNameEn?: string;
+      variantName?: string;
+      variantKey?: string;
+      variantSellPrice?: number | string;
+      variantWeight?: number | string;
+    };
+    type RawProduct = {
+      pid?: string;
+      productSku?: string;
+      productNameEn?: string;
+      productName?: string;
+      productImage?: string;
+      categoryName?: string;
+      sellPrice?: number | string;
+      productWeight?: number | string;
+      variants?: RawVariant[];
+    };
+
+    const json = (await res.json()) as {
+      result?: boolean;
+      code?: number;
+      data?: RawProduct | { list?: RawProduct[] };
+    };
+    if (json.code === 1600200) {
+      recordProviderHealth("cjdropshipping", "degraded", "CJ product API rate limited (code 1600200).");
+      return { ok: false, code: "CJ_RATE_LIMITED", reason: "CJdropshipping product rate limit reached (code 1600200). Please retry shortly." };
+    }
+
+    const rawProducts: RawProduct[] = isDetailQuery
+      ? json.data && typeof json.data === "object" && !Array.isArray(json.data) && "pid" in json.data
+        ? [json.data as RawProduct]
+        : []
+      : json.data && typeof json.data === "object" && "list" in json.data && Array.isArray((json.data as { list?: RawProduct[] }).list)
+        ? (json.data as { list: RawProduct[] }).list
+        : [];
+
+    const products: CjProductInfo[] = [];
+    for (const p of rawProducts) {
+      const pId = String(p.pid || "").trim().slice(0, 80);
+      const name = String(p.productNameEn || p.productName || "").trim().slice(0, 200);
+      if (!pId || !name) continue;
+      const sellPriceRaw = Number(p.sellPrice);
+      const weightRaw = Number(p.productWeight);
+      const variants: CjProductVariantInfo[] = [];
+      for (const v of Array.isArray(p.variants) ? p.variants : []) {
+        const vid = String(v.vid || "").trim().slice(0, 80);
+        if (!vid) continue;
+        const vPrice = Number(v.variantSellPrice);
+        const vWeight = Number(v.variantWeight);
+        variants.push({
+          vid,
+          ...(v.variantSku ? { variantSku: String(v.variantSku).trim().slice(0, 80) } : {}),
+          variantName: String(v.variantNameEn || v.variantName || v.variantKey || vid).trim().slice(0, 160),
+          ...(v.variantKey ? { variantKey: String(v.variantKey).trim().slice(0, 80) } : {}),
+          ...(Number.isFinite(vPrice) && vPrice > 0 ? { variantSellPriceUsd: Number(vPrice.toFixed(2)) } : {}),
+          ...(Number.isFinite(vWeight) && vWeight > 0 ? { variantWeightGrams: Number(vWeight.toFixed(2)) } : {}),
+        });
+      }
+      products.push({
+        pid: pId,
+        ...(p.productSku ? { productSku: String(p.productSku).trim().slice(0, 80) } : {}),
+        productNameEn: name,
+        ...(sanitizeExternalTrackingUrl(p.productImage) ? { productImage: sanitizeExternalTrackingUrl(p.productImage) } : {}),
+        ...(p.categoryName ? { categoryName: String(p.categoryName).trim().slice(0, 100) } : {}),
+        ...(Number.isFinite(sellPriceRaw) && sellPriceRaw > 0 ? { sellPriceUsd: Number(sellPriceRaw.toFixed(2)) } : {}),
+        ...(Number.isFinite(weightRaw) && weightRaw > 0 ? { productWeightGrams: Number(weightRaw.toFixed(2)) } : {}),
+        variants,
+      });
+    }
+
+    if (products.length === 0) {
+      return { ok: false, code: "CJ_PRODUCT_NOT_FOUND", reason: "No matching products found on CJdropshipping API v2.0." };
+    }
+    recordProviderHealth("cjdropshipping", "verified");
+    return { ok: true, source: "cjdropshipping_api_v2", products };
+  } catch (err: unknown) {
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    recordProviderHealth("cjdropshipping", "degraded", isAbort ? "CJ product lookup timeout." : "CJ product lookup network error.");
+    return {
+      ok: false,
+      code: isAbort ? "CJ_TIMEOUT" : "CJ_NETWORK_ERROR",
+      reason: isAbort
+        ? "CJdropshipping product lookup timed out."
+        : "Unable to reach CJdropshipping product API.",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function getCjDropshippingIntegrationStatus() {
   const configured = Boolean((process.env.CJ_DROPSHIPPING_API_KEY || "").trim());
+  const integrationStatus = resolveIntegrationStatus("cjdropshipping", configured);
   return {
     id: "cjdropshipping",
-    name: "CJdropshipping API v2.0 (Primary Supplier Quotes & Tracking)",
+    name: "CJdropshipping API v2.0 (Primary Supplier Products, Quotes & Tracking)",
     configured,
-    integrationStatus: configured ? ("live_connected" as const) : ("awaiting_api_credentials" as const),
+    integrationStatus,
     readOnlyMode: true,
     verifiedDate: "2026-12-25",
+    productEndpoint: "/api2.0/v1/product/query",
+    productListEndpoint: "/api2.0/v1/product/list",
     trackingEndpoint: "/api2.0/v1/logistic/trackInfo",
     freightEndpoint: "/api2.0/v1/logistic/freightCalculate",
-    missingRequirement: configured
-      ? "CJ_DROPSHIPPING_API_KEY configured (primary source for supplier freight quotes & tracking; live order creation intentionally disabled during development)."
-      : "Optional: Add CJ_DROPSHIPPING_API_KEY in server env vars to enable genuine supplier shipping quotations and tracking.",
+    lastVerifiedAt: providerHealthState.cjdropshipping.lastVerifiedAt,
+    lastCheckedAt: providerHealthState.cjdropshipping.lastCheckedAt,
+    missingRequirement: !configured
+      ? "Optional: Add CJ_DROPSHIPPING_API_KEY in server env vars to enable genuine supplier product lookup, shipping quotations, and tracking."
+      : integrationStatus === "verified"
+        ? "CJ_DROPSHIPPING_API_KEY verified (read-only product lookup, freight quotes & tracking; live order creation disabled)."
+        : "CJ_DROPSHIPPING_API_KEY configured (unverified until first successful API handshake; live order creation intentionally disabled).",
   };
 }

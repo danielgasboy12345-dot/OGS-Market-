@@ -10,7 +10,8 @@
     "build:api": "esbuild server.ts --bundle --platform=node --format=esm --target=node20 --packages=external --outfile=api/_express.mjs",
     "preview": "vite preview",
     "clean": "node -e \"import('node:fs').then(fs=>{fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('server.js',{force:true});})\"",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "env:check": "tsx scripts/check-env-readiness.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
